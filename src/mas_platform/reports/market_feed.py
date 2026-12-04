@@ -16,7 +16,12 @@ from zoneinfo import ZoneInfo
 import httpx
 from pydantic import BaseModel, Field, ValidationError
 
+from .market_data import IndustryMetric, PeerMetric, SpotQuote
+from .industry_public_adapter import load_public_industry_snapshot
+from .industry_official_adapter import load_official_industry_metrics
 from .market_intelligence import MarketQuote
+from .sci99_adapter import load_sci99_snapshot
+from .xitujiage_adapter import load_xitujiage_snapshot
 
 
 SHANGHAI = ZoneInfo("Asia/Shanghai")
@@ -37,6 +42,14 @@ SHFE_PRODUCTS = {
 
 class MarketFeed(BaseModel):
     quotes: list[MarketQuote] = Field(default_factory=list)
+    spot_quotes: list[SpotQuote] = Field(default_factory=list)
+    operating_metrics: list[IndustryMetric] = Field(default_factory=list)
+    inventory_metrics: list[IndustryMetric] = Field(default_factory=list)
+    production_metrics: list[IndustryMetric] = Field(default_factory=list)
+    public_price_metrics: list[IndustryMetric] = Field(default_factory=list)
+    trade_metrics: list[IndustryMetric] = Field(default_factory=list)
+    downstream_metrics: list[IndustryMetric] = Field(default_factory=list)
+    peer_metrics: list[PeerMetric] = Field(default_factory=list)
     source_name: str = ""
     source_url: str = ""
     as_of: datetime
@@ -239,6 +252,12 @@ def load_shfe_feed(
                 if historical_price is not None:
                     trend_dates.append(session_day)
                     trend_values.append(historical_price)
+            # Do not synthesize a flat line when the exchange history endpoint
+            # has no observations for this product. Such a quote is not useful
+            # in the dashboard's trend comparison.
+            if (len(trend_values) < 2 or baseline_prices["previous"] is None
+                    or baseline_prices["week"] is None):
+                continue
             week_change = _change(price, baseline_prices["week"])
             volume = _as_float(row.get("VOLUME"))
             contract = f"{product.upper()}{str(row.get('DELIVERYMONTH', '')).strip()}"
@@ -252,7 +271,7 @@ def load_shfe_feed(
                 week_change=week_change or 0.0,
                 month_change=_change(price, baseline_prices["quarter"]) or 0.0,
                 year_change=_change(price, baseline_prices["year"]),
-                trend=trend_values or [price, price],
+                trend=trend_values,
                 trend_dates=trend_dates,
                 signal=_market_signal(name, week_change, volume),
                 source="上海期货交易所",
@@ -297,11 +316,38 @@ def load_market_feed(
     loaded_at = datetime.now(SHANGHAI)
     feeds: list[MarketFeed] = []
     messages: list[str] = []
+    spot_snapshot = None
+    industry_snapshot = None
+    official_inventory: list[IndustryMetric] = []
+    official_output: list[IndustryMetric] = []
+    official_prices: list[IndustryMetric] = []
+    official_trade: list[IndustryMetric] = []
+    official_downstream: list[IndustryMetric] = []
     if include_public:
         try:
             feeds.append(load_shfe_feed(now=loaded_at, timeout=timeout))
         except (ValueError, httpx.HTTPError, json.JSONDecodeError) as exc:
             messages.append(f"上期所官方数据读取失败：{exc}")
+        try:
+            spot_snapshot = load_xitujiage_snapshot(fetched_at=loaded_at, timeout=timeout)
+        except (OSError, ValueError, httpx.HTTPError) as exc:
+            messages.append(f"包头稀土公开日度行情读取失败：{exc}")
+            try:
+                spot_snapshot = load_sci99_snapshot(fetched_at=loaded_at, timeout=timeout)
+            except (OSError, ValueError, httpx.HTTPError) as fallback_exc:
+                spot_snapshot = None
+                messages.append(f"公开周报现货快照读取失败：{fallback_exc}")
+        try:
+            industry_snapshot = load_public_industry_snapshot(timeout=timeout, fetched_at=loaded_at)
+        except (ValueError, OSError, httpx.HTTPError) as exc:
+            messages.append(f"公开产业链指标读取失败：{exc}")
+        try:
+            (official_inventory, official_output, official_prices,
+             official_trade, official_downstream) = load_official_industry_metrics(
+                today=loaded_at.date(), fetched_at=loaded_at, timeout=timeout,
+            )
+        except (ValueError, OSError, httpx.HTTPError) as exc:
+            messages.append(f"交易所库存/国家统计局产量数据读取失败：{exc}")
 
     configured = source or os.getenv("MAS_MARKET_DATA_URL", "").strip()
     if configured:
@@ -309,10 +355,13 @@ def load_market_feed(
             feeds.append(_validate_payload(_load_json_source(configured, timeout), loaded_at))
         except (OSError, ValueError, KeyError, httpx.HTTPError, ValidationError) as exc:
             messages.append(f"授权现货接口读取失败：{exc}")
+    elif spot_snapshot is None:
+        messages.append("现货价格接口尚未配置；当前 SMM 接口是三元前驱体出口数据，不提供现货报价，因此不展示模拟现货价格。")
     else:
-        messages.append("SMM 等现货行情尚未配置授权接口，因此不展示任何模拟现货价格。")
+        messages.append(spot_snapshot.message if spot_snapshot else "")
 
     quotes = [quote for feed in feeds for quote in feed.quotes]
+    spot_quotes = spot_snapshot.quotes if include_public and spot_snapshot is not None else []
     if feeds:
         as_of = max(feed.as_of for feed in feeds)
         source_name = " + ".join(feed.source_name for feed in feeds)
@@ -328,6 +377,14 @@ def load_market_feed(
         mode = "snapshot"
     return MarketFeed(
         quotes=quotes,
+        spot_quotes=spot_quotes,
+        operating_metrics=industry_snapshot.operating_metrics if industry_snapshot else [],
+        inventory_metrics=(industry_snapshot.inventory_metrics if industry_snapshot else []) + official_inventory,
+        production_metrics=official_output,
+        public_price_metrics=official_prices,
+        trade_metrics=official_trade,
+        downstream_metrics=official_downstream,
+        peer_metrics=industry_snapshot.peers if industry_snapshot else [],
         source_name=source_name,
         source_url=source_url,
         as_of=as_of,

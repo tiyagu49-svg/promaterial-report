@@ -133,6 +133,42 @@ def cmd_daily_report(args) -> None:
     print(f"日报已生成：{output}")
 
 
+def cmd_market_daily_report(args) -> None:
+    from pathlib import Path
+
+    from .reports.market_daily import generate_market_daily_report
+    from .reports.market_feed import load_market_feed
+    from .settings import load_settings
+
+    settings = load_settings()
+    feed = load_market_feed(source=args.source, timeout=args.timeout, include_public=not args.no_public)
+    markdown = generate_market_daily_report(feed)
+    output = Path(args.out) if args.out else (
+        settings.runtime_path / "reports" / f"market-daily-{feed.as_of:%Y-%m-%d}.md"
+    )
+    output.parent.mkdir(parents=True, exist_ok=True)
+    output.write_text(markdown, encoding="utf-8")
+    print(f"市场日报已生成：{output}")
+
+
+def cmd_market_baseline_eval(args) -> None:
+    from pathlib import Path
+
+    from .reports.market_evaluation import evaluate_market_feed, render_baseline_evaluation
+    from .reports.market_feed import load_market_feed
+    from .settings import load_settings
+
+    settings = load_settings()
+    feed = load_market_feed(source=args.source, timeout=args.timeout, include_public=not args.no_public)
+    markdown = render_baseline_evaluation(evaluate_market_feed(feed))
+    output = Path(args.out) if args.out else (
+        settings.runtime_path / "reports" / f"market-baseline-evaluation-{feed.as_of:%Y-%m-%d}.md"
+    )
+    output.parent.mkdir(parents=True, exist_ok=True)
+    output.write_text(markdown, encoding="utf-8")
+    print(f"市场数据 baseline 评估已生成：{output}")
+
+
 def main(argv: list[str] | None = None) -> None:
     ap = argparse.ArgumentParser(prog="mas", description="Multi-agent collaboration platform")
     ap.add_argument("--human", choices=["cli", "auto_approve"], default=None,
@@ -169,6 +205,20 @@ def main(argv: list[str] | None = None) -> None:
     d.add_argument("--out", default=None, help="output Markdown path (defaults to runtime/reports/)")
     d.add_argument("--offline", action="store_true", help="generate without calling an LLM API")
     d.set_defaults(fn=cmd_daily_report)
+
+    md = sub.add_parser("market-daily-report", help="从真实行情和产业链数据生成可复现市场日报")
+    md.add_argument("--out", default=None, help="Markdown 输出路径")
+    md.add_argument("--source", default=None, help="授权行情 JSON 地址或本地文件")
+    md.add_argument("--timeout", type=float, default=12.0, help="外部数据源超时秒数")
+    md.add_argument("--no-public", action="store_true", help="只读取授权 source，不读取公开行情")
+    md.set_defaults(fn=cmd_market_daily_report)
+
+    me = sub.add_parser("market-baseline-eval", help="评估真实行情和产业链数据的统一模型完整性")
+    me.add_argument("--out", default=None, help="Markdown 输出路径")
+    me.add_argument("--source", default=None, help="授权行情 JSON 地址或本地文件")
+    me.add_argument("--timeout", type=float, default=12.0, help="外部数据源超时秒数")
+    me.add_argument("--no-public", action="store_true", help="只读取授权 source，不读取公开行情")
+    me.set_defaults(fn=cmd_market_baseline_eval)
 
     args = ap.parse_args(argv)
     args.fn(args)

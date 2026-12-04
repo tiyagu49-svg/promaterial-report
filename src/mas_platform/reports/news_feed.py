@@ -8,7 +8,7 @@ from __future__ import annotations
 
 import re
 import xml.etree.ElementTree as ET
-from datetime import datetime
+from datetime import datetime, timedelta
 from difflib import SequenceMatcher
 from email.utils import parsedate_to_datetime
 from typing import Literal
@@ -37,7 +37,9 @@ INDUSTRY_TERMS = (
 INSTITUTION_TERMS = (
     "iea", "usgs", "eurostat", "s&p global", "fastmarkets", "argus", "benchmark mineral",
     "wood mackenzie", "adamas intelligence", "cru", "mysteel", "上海有色", "安泰科",
-    "研究", "分析", "报告", "outlook", "forecast", "analysis", "report", "analyst",
+    "摩根士丹利", "高盛", "瑞银", "中金", "国金证券", "中信证券", "申万宏源", "华泰证券", "五矿证券",
+    "研究", "分析", "报告", "研报", "专家", "分析师", "预测", "研判", "策略", "展望", "观点", "industry research",
+    "research report", "market outlook", "outlook", "forecast", "analysis", "report", "analyst", "expert",
 )
 BLOCKED_SOURCES = (
     "sohu", "搜狐", "moomoo", "富途", "klse screener", "维度网", "中华军事", "blockchain.news",
@@ -72,18 +74,33 @@ class IntelligenceFeed(BaseModel):
     fetched_at: datetime
 
 
-def _queries(now: datetime) -> list[str]:
-    month_start = now.replace(day=1).date().isoformat()
-    if now.month == 12:
-        next_month = now.replace(year=now.year + 1, month=1, day=1).date().isoformat()
+def _queries(now: datetime, window_days: int | None = None) -> list[str]:
+    if window_days is None:
+        month_start = now.replace(day=1).date().isoformat()
+        if now.month == 12:
+            next_month = now.replace(year=now.year + 1, month=1, day=1).date().isoformat()
+        else:
+            next_month = now.replace(month=now.month + 1, day=1).date().isoformat()
+        window = f"after:{month_start} before:{next_month}"
     else:
-        next_month = now.replace(month=now.month + 1, day=1).date().isoformat()
-    window = f"after:{month_start} before:{next_month}"
+        window = f"after:{(now - timedelta(days=window_days)).date().isoformat()}"
     return [
-        f'(稀土 OR 镨钕 OR 钕铁硼 OR 镝 OR 铽 OR 镓 OR 锗 OR 锑 OR 钨 OR 钼 OR 铟) '
-        f'(供应 OR 出口 OR 价格 OR 产能 OR 项目 OR 管制 OR 磁材 OR 研报) {window}',
-        f'("rare earth" OR neodymium OR dysprosium OR terbium OR gallium OR germanium OR antimony OR tungsten) '
-        f'(supply OR export OR price OR capacity OR project OR control OR magnet OR outlook) {window}',
+        f'(稀土 OR 镨钕 OR 钕铁硼 OR 镝 OR 铽) '
+        f'(供应 OR 出口 OR 价格 OR 产能 OR 项目 OR 管制 OR 磁材) {window}',
+        f'(镓 OR 锗 OR 锑 OR 钨 OR 钼 OR 铟 OR 钇 OR 镁) '
+        f'(供应 OR 出口 OR 价格 OR 产能 OR 项目 OR 管制 OR 库存) {window}',
+        f'("rare earth" OR neodymium OR dysprosium OR terbium OR permanent magnet) '
+        f'(supply OR export OR price OR capacity OR project OR control OR demand) {window}',
+        f'(gallium OR germanium OR antimony OR tungsten OR molybdenum OR indium OR yttrium) '
+        f'(supply OR export OR price OR capacity OR project OR control OR market) {window}',
+        f'(稀土 OR 镨钕 OR 钕铁硼 OR 镝 OR 铽) '
+        f'(专家 OR 分析师 OR 行业分析 OR 研究报告 OR 研报 OR 市场展望 OR 价格预测 OR 供需分析) {window}',
+        f'(镓 OR 锗 OR 锑 OR 钨 OR 钼 OR 铟 OR 战略金属 OR 关键矿产) '
+        f'(研究报告 OR 行业分析 OR 专家 OR 研报 OR 市场展望 OR 价格预测 OR 供需分析) {window}',
+        f'("rare earth" OR neodymium OR dysprosium OR terbium OR permanent magnet) '
+        f'(analyst OR expert OR "research report" OR "market outlook" OR forecast OR analysis) {window}',
+        f'(gallium OR germanium OR antimony OR tungsten OR molybdenum OR indium OR "critical minerals") '
+        f'(analyst OR expert OR "research report" OR outlook OR forecast OR analysis) {window}',
     ]
 
 
@@ -141,7 +158,11 @@ def _near_duplicate(title: str, existing_titles: list[str]) -> bool:
     )
 
 
-def _parse_rss(payload: bytes, now: datetime) -> list[IntelligenceCard]:
+def _parse_rss(
+    payload: bytes,
+    now: datetime,
+    window_days: int | None = None,
+) -> list[IntelligenceCard]:
     root = ET.fromstring(payload)
     items: list[IntelligenceCard] = []
     for node in root.findall(".//item"):
@@ -156,7 +177,11 @@ def _parse_rss(payload: bytes, now: datetime) -> list[IntelligenceCard]:
             published = parsedate_to_datetime(published_raw).astimezone(SHANGHAI)
         except (TypeError, ValueError):
             continue
-        if published.year != now.year or published.month != now.month:
+        if published > now:
+            continue
+        if window_days is None and (published.year != now.year or published.month != now.month):
+            continue
+        if window_days is not None and published < now - timedelta(days=window_days):
             continue
         title = _clean_title(raw_title, source)
         if not _relevant(title) or any(blocked in source.casefold() for blocked in BLOCKED_SOURCES):
@@ -183,27 +208,57 @@ def load_intelligence_feed(
     now: datetime | None = None,
     timeout: float = 15.0,
     client: httpx.Client | None = None,
-    max_items: int = 30,
+    max_items: int = 120,
 ) -> IntelligenceFeed:
     """Discover current-month rare-metal articles and sort newest first."""
     fetched_at = (now or datetime.now(SHANGHAI)).astimezone(SHANGHAI)
     own_client = client is None
+    window_days = 30 if own_client else None
     news_client = client or httpx.Client(
         timeout=timeout, follow_redirects=True, headers={"User-Agent": "Mozilla/5.0 metals-dashboard/1.0"},
     )
     found: list[IntelligenceCard] = []
     failures: list[str] = []
     try:
-        for index, query in enumerate(_queries(fetched_at), start=1):
+        for index, query in enumerate(_queries(fetched_at, window_days), start=1):
             try:
                 response = news_client.get(
                     GOOGLE_NEWS_RSS,
                     params={"q": query, "hl": "zh-CN", "gl": "CN", "ceid": "CN:zh-Hans"},
                 )
                 response.raise_for_status()
-                found.extend(_parse_rss(response.content, fetched_at))
+                found.extend(_parse_rss(response.content, fetched_at, window_days))
             except (httpx.HTTPError, ET.ParseError, ValueError) as exc:
                 failures.append(f"实时检索组 {index}：{type(exc).__name__}")
+
+        if own_client:
+            counts: dict[str, int] = {}
+            for kind in ("消息面", "机构观点"):
+                unique_titles: list[str] = []
+                for item in sorted(
+                    (entry for entry in found if entry.kind == kind),
+                    key=lambda entry: entry.published_at,
+                    reverse=True,
+                ):
+                    if not _near_duplicate(item.title, unique_titles):
+                        unique_titles.append(item.title)
+                counts[kind] = len(unique_titles)
+            supplement_groups = []
+            if counts["消息面"] < 7:
+                supplement_groups.extend(range(4))
+            if counts["机构观点"] < 7:
+                supplement_groups.extend(range(4, 8))
+            if supplement_groups:
+                for index in supplement_groups:
+                    try:
+                        response = news_client.get(
+                            GOOGLE_NEWS_RSS,
+                            params={"q": _queries(fetched_at, 90)[index], "hl": "zh-CN", "gl": "CN", "ceid": "CN:zh-Hans"},
+                        )
+                        response.raise_for_status()
+                        found.extend(_parse_rss(response.content, fetched_at, 90))
+                    except (httpx.HTTPError, ET.ParseError, ValueError) as exc:
+                        failures.append(f"90天补充检索组 {index + 1}：{type(exc).__name__}")
     finally:
         if own_client:
             news_client.close()
@@ -221,7 +276,9 @@ def load_intelligence_feed(
         unavailable_sources=failures,
         fetched_at=fetched_at,
         discovery_note=(
-            "每次缓存失效后重新检索 Google News RSS，仅保留当前自然月、稀土或战略小金属且包含产业事件关键词的文章；"
-            "按发布时间倒序并去重。链接由 Google News 跳转至收录媒体。未启用正文级摘要时只展示标题信号，不推断文章结论。"
+            "每次缓存失效后重新检索 Google News RSS，优先保留最近30天文章；资讯或分析不足7条时扩展到近90天补充；"
+            "资讯与专家分析按多个中英文检索主题分别覆盖，按发布时间倒序、去重并最多保留120条。‘机构观点’由来源名或标题中的研究、专家或报告关键词分类，"
+            "不是机构研报的完整目录；SMM、Mysteel等未接入专用授权内容流。链接由 Google News 跳转至收录媒体。"
+            "未启用正文级摘要时只展示标题信号，不推断文章结论。"
         ),
     )
