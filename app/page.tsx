@@ -1,69 +1,112 @@
 "use client";
 
-import { useEffect, useMemo, useState } from "react";
+import { FormEvent, useEffect, useMemo, useState } from "react";
 
-type Quote = {
-  name: string;
-  price: number;
-  unit: string;
-  day_change: number;
-  week_change: number;
-  signal: string;
-  source: string;
-  updated_at: string;
-  contract?: string;
-  category: string;
+type Quote = { symbol:string; name:string; specification:string; price:number; unit:string; day_change:number; week_change:number; month_change:number; year_change:number|null; trend:number[]; trend_dates:string[]; signal:string; source:string; source_url:string; raw_source_url:string; updated_at:string; category:string; market_type:string; price_kind:string; contract:string; high:number|null; low:number|null; open_price:number|null; previous_settlement:number|null; volume:number|null; open_interest:number|null; methodology_url:string; calculation_note:string; data_status:string };
+type Metric = { metric:string; symbol:string; value:number; unit:string; period:string; region:string; change:number|null; year_change:number|null; source_name:string; source_url:string; as_of:string; quality?:{source_level?:string; authorization?:string; freshness?:string} };
+type Peer = { company:string; capacity:number|null; output:number|null; utilization:number|null; unit:string; period:string; region:string; source_name:string; source_url:string; as_of:string; quality?:{source_level?:string; authorization?:string; freshness?:string} };
+type Feed = { quotes:Quote[]; spot_quotes:unknown[]; operating_metrics:Metric[]; inventory_metrics:Metric[]; production_metrics:Metric[]; public_price_metrics:Metric[]; trade_metrics:Metric[]; downstream_metrics:Metric[]; peer_metrics:Peer[]; source_name:string; source_url:string; as_of:string; freshness_label:string; message:string };
+type IntelItem = { kind:"消息面"|"机构观点"; category:string; title:string; takeaway:string; affected:string[]; source:string; source_url:string; published_at:string; available:boolean };
+type IntelFeed = { items:IntelItem[]; unavailable_sources:string[]; discovery_note:string; fetched_at:string };
+type ChatMessage = { role:"user"|"assistant"; content:string };
+
+const groups = ["工业基本金属","新能源与基本金属","战略小金属","贵金属","稀土磁材","其他金属"];
+const defaultWatch = ["铜","铝","镍","锡","黄金","白银"];
+const productGroups: [string,string[]][] = [
+  ["基本金属",["铜","铝","铅","锌","锡","镍","不锈钢"]],
+  ["小贵金属",["锑","钨","钼","铟","镓","锗","硒","碲","镁","钛","硅"]],
+  ["贵金属",["黄金","白银","铂","钯"]],
+  ["稀土",["氧化镨钕","镨钕金属","金属铽","镝铁合金","钕铁硼磁材","金力永磁"]],
+  ["其他小金属",["金属镓","锗","铋","铼","铟","锆","钒","钛"]],
+  ["新能源",["碳酸锂","氢氧化锂","电解钴","硫酸镍","工业硅","多晶硅"]],
+  ["黑色金属",["钢坯","建筑钢材","热卷","冷镀","铁矿石","煤焦","硅钢","特钢","国际钢铁","废钢","汽车钢"]],
+];
+const metricSpecs:[string,string][] = [
+  ["价格基准","期货和基准价，显示官方交易数据及当前已接入的报价。"],
+  ["现货与进口信号","现货报价、升贴水和进口溢价；区域报价按来源口径区分。"],
+  ["库存","交易所库存及公开行业库存；不同统计范围不直接相加。"],
+  ["供给与贸易","产量、进口和出口数据，优先采用统计部门和海关公开口径。"],
+  ["下游需求脉冲","优先观察加工费、开工率等领先信号；没有可核验值时只显示来源入口。"],
+];
+const copperSmm:Record<string,[string,string][]> = {
+  "价格基准":[["沪铜期货","13819"],["国际铜期货","13832"],["LME伦铜","13820"]],
+  "现货与进口信号":[["SMM 1#电解铜报价","178"],["分时段报价","172"],["洋山铜溢价","274"],["沪铜现货","12919"],["进口铜现货","12922"]],
+  "库存":[["交易所库存","12915"],["中国社会库存","12916"],["保税库存","12917"],["广东库存","12918"],["铜库存","186"]],
+  "供给与贸易":[["电解铜产量","262"],["电解铜进出口","208"]],
+  "下游需求脉冲":[["精铜杆","12910"],["鹰潭铜杆加工费","11462"],["铜板带","13458"],["铜管","12905"],["铜箔","12906"],["线缆","12907"],["再生杆","12908"],["漆包线","12909"],["铜棒","12911"]],
 };
-type Feed = { quotes: Quote[]; source_name: string; as_of: string; message: string; freshness_label: string };
-type ChatMessage = { role: "user" | "assistant"; content: string };
+const generalSources:Record<string,[string,string][]> = {
+  "价格基准":[["上期所行情","https://www.shfe.com.cn/reports/tradedata/dailyandweeklydata/"],["LME数据与库存报告","https://www.lme.com/Market-Data/Reports-and-data/"]],
+  "现货与进口信号":[["SMM行情首页","https://hq.smm.cn/"],["海关统计查询","https://stats.customs.gov.cn/"]],
+  "库存":[["上期所仓单与库存","https://www.shfe.com.cn/reports/tradedata/dailyandweeklydata/"],["LME仓库库存报告","https://www.lme.com/Market-Data/Reports-and-data/Warehouse-and-stocks-reports/"]],
+  "供给与贸易":[["国家统计局数据发布","https://www.stats.gov.cn/sj/zxfb/"],["海关统计查询","https://stats.customs.gov.cn/"],["有色金属加工工业协会","https://www.cnfa.net.cn/"]],
+  "下游需求脉冲":[["SMM行业行情","https://hq.smm.cn/"],["有色金属加工工业协会","https://www.cnfa.net.cn/"]],
+};
+const productBySymbol:Record<string,string>={cu:"铜",al:"铝",zn:"锌",pb:"铅",ni:"镍",sn:"锡",NdFeB:"钕铁硼磁材",铜:"铜",铝:"铝",锌:"锌",铅:"铅",镍:"镍",锡:"锡"};
+const fmt=(v:number|null|undefined,digits=2)=>v==null?"—":new Intl.NumberFormat("zh-CN",{maximumFractionDigits:digits}).format(v);
+const percent=(v:number|null|undefined)=>v==null?"—":`${v>0?"+":""}${fmt(v)}%`;
+const dateTime=(value:string)=>value?new Date(value).toLocaleString("zh-CN",{hour12:false}):"—";
+const changeClass=(v:number|null|undefined)=>v==null||v===0?"flat":v>0?"positive":"negative";
 
-const groups = ["全部", "工业基本金属", "新能源与基本金属", "战略小金属", "贵金属"];
-const fmt = (v: number) => new Intl.NumberFormat("zh-CN", { maximumFractionDigits: 2 }).format(v);
+function Table({columns,rows}:{columns:string[];rows:(string|number|null|undefined)[][]}) {
+  if(!rows.length)return <div className="empty-record">当前品种在此分类下暂无已接入的可核验数值。</div>;
+  return <div className="table-wrap"><table><thead><tr>{columns.map(c=><th key={c}>{c}</th>)}</tr></thead><tbody>{rows.map((row,i)=><tr key={i}>{row.map((v,j)=><td key={j}>{j===columns.indexOf("原文")&&typeof v==="string"&&v.startsWith("http")?<a href={v} target="_blank" rel="noreferrer">打开来源</a>:v==null?"—":String(v)}</td>)}</tr>)}</tbody></table></div>;
+}
 
 export default function Home() {
-  const [feed, setFeed] = useState<Feed | null>(null);
-  const [error, setError] = useState("");
-  const [group, setGroup] = useState("全部");
-  const [messages, setMessages] = useState<ChatMessage[]>([]);
-  const [question, setQuestion] = useState("");
-  const [sending, setSending] = useState(false);
+  const [feed,setFeed]=useState<Feed|null>(null),[intel,setIntel]=useState<IntelFeed|null>(null),[error,setError]=useState("");
+  const [page,setPage]=useState("dashboard"),[symbol,setSymbol]=useState(""),[group,setGroup]=useState("我的关注"),[watch,setWatch]=useState<string[]>(defaultWatch),[search,setSearch]=useState(""),[selected,setSelected]=useState<Quote|null>(null);
+  const [newsPage,setNewsPage]=useState(0),[analysisPage,setAnalysisPage]=useState(0),[messages,setMessages]=useState<ChatMessage[]>([]),[question,setQuestion]=useState(""),[sending,setSending]=useState(false),[newsError,setNewsError]=useState("");
+  useEffect(()=>{const params=new URLSearchParams(window.location.search);setPage(params.get("page")||"dashboard");setSymbol(params.get("symbol")||"");},[]);
+  useEffect(()=>{fetch("/api/market").then(async r=>{if(!r.ok)throw new Error("行情接口暂时不可用，请稍后刷新。");return r.json();}).then(setFeed).catch((e:Error)=>setError(e.message));fetch("/api/intelligence").then(async r=>{if(!r.ok)throw new Error("资讯接口暂时无法连接。");return r.json();}).then(setIntel).catch((e:Error)=>setNewsError(e.message));},[]);
+  const visible=useMemo(()=>{if(!feed)return[];let values=feed.quotes;if(group!=="全部品种"&&group!=="我的关注")values=values.filter(q=>q.category===group);if(search.trim()){const n=search.trim().toLocaleLowerCase();values=values.filter(q=>`${q.name} ${q.symbol} ${q.contract} ${q.specification}`.toLocaleLowerCase().includes(n));}if(group==="我的关注")values=values.filter(q=>watch.includes(q.name));return values;},[feed,group,search,watch]);
+  const intelligenceItems=(intel?.items||[]).filter(i=>i.available).sort((a,b)=>+new Date(b.published_at)-+new Date(a.published_at));
+  const news=intelligenceItems.filter(i=>i.kind==="消息面"),analysis=intelligenceItems.filter(i=>i.kind==="机构观点");
+  const selectedProduct=symbol||feed?.quotes[0]?.name||"";
+  const quotesFor=(name:string)=>feed?.quotes.filter(q=>q.name===name)||[];
+  const symbolMatches=(items:Metric[],product:string)=>items.filter(m=>m.symbol===product||m.symbol===Object.keys(productBySymbol).find(k=>productBySymbol[k]===product)||product===m.metric||m.metric.includes(product));
+  const productOptions=useMemo(()=>{if(!feed)return[];const products=new Set(feed.quotes.map(q=>q.name));for(const key of ["inventory_metrics","operating_metrics","production_metrics","public_price_metrics","trade_metrics"] as const){for(const m of feed[key]||[]){const p=productBySymbol[m.symbol];if(p)products.add(p);}}if(feed.downstream_metrics?.length){products.add("铜");products.add("铝");}return [...productGroups.flatMap(([,names])=>names.filter(p=>products.has(p))),...[...products].filter(p=>!productGroups.some(([,names])=>names.includes(p))).sort()];},[feed]);
+  const groupsForDetail=productGroups.map(([heading,products])=>[heading,products.filter(p=>productOptions.includes(p))] as [string,string[]]).filter(([,products])=>products.length);
+  function go(target:string,metal=""){window.location.href=target==="dashboard"?"/":`/?page=${target}${metal?`&symbol=${encodeURIComponent(metal)}`:""}`;}
+  async function ask(e:FormEvent){e.preventDefault();const text=question.trim();if(!text||sending)return;const next=[...messages,{role:"user" as const,content:text}];setMessages(next);setQuestion("");setSending(true);try{const response=await fetch("/api/chat",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({messages:next})});const data=await response.json();if(!response.ok)throw new Error(data.error||"助手暂时无法回答。");setMessages([...next,{role:"assistant",content:data.answer}]);}catch(e){setMessages([...next,{role:"assistant",content:e instanceof Error?e.message:"网络连接失败，请稍后重试。"}]);}finally{setSending(false);}}
+  function pageControls(items:IntelItem[],current:number,setter:(n:number)=>void,key:string){const count=Math.max(1,Math.ceil(items.length/4));return <div className="intel-pager"><button disabled={current===0} onClick={()=>setter(Math.max(0,current-1))}>← 上一页</button><span>第 {current+1} / {count} 页 · 共 {items.length} 条</span><button disabled={current+1>=count} onClick={()=>setter(Math.min(count-1,current+1))}>下一页查看更多 →</button></div>;}
+  function intelCard(item:IntelItem){return <article className={`intel-card ${item.category}`} key={item.source_url+item.title}><div className="intel-meta"><span className="intel-tag">{item.category}</span><span>{dateTime(item.published_at)}</span><span>·</span><span>{item.source}</span><span className="source-state">本月实时收录</span></div><a className="intel-title" href={item.source_url} target="_blank" rel="noreferrer">{item.title}</a><div className="intel-takeaway">{item.takeaway}</div><div className="intel-affected">关联：{item.affected.join(" · ")}</div></article>;}
 
-  useEffect(() => {
-    fetch("/api/market").then(async (r) => {
-      if (!r.ok) throw new Error("行情接口暂时不可用，请稍后刷新。");
-      return r.json();
-    }).then(setFeed).catch((e: Error) => setError(e.message));
-  }, []);
+  const topbar=<header className="streamlit-topbar"><a className="streamlit-brand" href="/">◈ <span>金属行情决策台</span></a><nav><a className={page==="dashboard"?"current":""} href="/">行情首页</a><a className={page==="industry"?"current":""} href="/?page=industry">产业链数据</a><a className={page==="news"?"current":""} href="/?page=news">产业链资讯</a><a className={page==="agent"?"current":""} href="/?page=agent">AI 决策助手</a><a target="_blank" rel="noreferrer" href="https://promaterial-report-2xc8a8yki3qyucks73s4yr.streamlit.app/">Streamlit 版本 ↗</a></nav></header>;
+  const backButton=<button className="secondary-button" onClick={()=>go("dashboard")}>← 返回行情首页</button>;
 
-  const visible = useMemo(() => (feed?.quotes ?? []).filter((q) => group === "全部" || q.category === group), [feed, group]);
+  if(page==="agent")return <main className="streamlit-shell">{topbar}<div className="backline">{backButton}</div><section className="agent-page-head"><h1>AI 决策助手</h1><p>基于当前已核验的行情与产业链数据进行对话；回答会区分事实、推断和缺失证据。</p></section><p className="muted">数据时点：{feed?dateTime(feed.as_of):"读取中"} · {feed?.freshness_label||""} · 分析结果需人工复核，不构成采购指令。</p><div className="agent-chat"><div className="chat-log">{!messages.length&&<div className="empty-record">可以从一个具体问题开始，例如：铜价近期变化有哪些可核验的证据？</div>}{messages.map((m,i)=><div key={i} className={`chat-bubble ${m.role}`}><b>{m.role==="user"?"你":"AI 决策助手"}</b><p>{m.content}</p></div>)}{sending&&<div className="chat-bubble assistant">AI 助手正在整理市场证据……</div>}</div><form className="agent-form" onSubmit={ask}><textarea value={question} onChange={e=>setQuestion(e.target.value)} placeholder="询问金属行情、产业链变化或需要核验的证据……"/><button disabled={sending||!question.trim()}>发送问题</button></form></div></main>;
 
-  async function ask(e: React.FormEvent) {
-    e.preventDefault();
-    const text = question.trim();
-    if (!text || sending) return;
-    const next = [...messages, { role: "user" as const, content: text }];
-    setMessages(next); setQuestion(""); setSending(true);
-    try {
-      const response = await fetch("/api/chat", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ messages: next }) });
-      const data = await response.json();
-      if (!response.ok) throw new Error(data.error || "助手暂时无法回答。");
-      setMessages([...next, { role: "assistant", content: data.answer }]);
-    } catch (err) {
-      setMessages([...next, { role: "assistant", content: err instanceof Error ? err.message : "网络连接失败，请稍后重试。" }]);
-    } finally { setSending(false); }
-  }
+  if(page==="industry")return <main className="streamlit-shell industry-page">{topbar}<div className="industry-sticky"><div className="industry-titlebar"><div><h1>产业链数据详情</h1><span>按金属品种归类；结构化指标保留统计口径、质量和来源链接。</span></div>{backButton}</div><nav className="industry-metal-nav">{groupsForDetail.map(([heading,products])=><div className="industry-metal-group" key={heading}><strong>{heading}</strong>{products.map(p=><a key={p} className={p===selectedProduct?"active":""} href={`/?page=industry&symbol=${encodeURIComponent(p)}`}>{p}</a>)}</div>)}</nav></div><div className="industry-layout"><aside className="industry-sidebar"><h2>指标</h2>{metricSpecs.map(([label],i)=><a key={label} href={`#industry-metric-${i}`}>{label}</a>)}</aside><section className="industry-details">{metricSpecs.map(([metric,description],index)=>{const pqs=quotesFor(selectedProduct);const sources:[string,string][]=[...(generalSources[metric]||[])];if(selectedProduct==="铜"){sources.push(...(copperSmm[metric]||[]).map(([label,id])=>[label,`https://hq.smm.cn/copper/list/${id}`] as [string,string]));}
+      const inventory=symbolMatches(feed?.inventory_metrics||[],selectedProduct);const operating=symbolMatches(feed?.operating_metrics||[],selectedProduct);const production=symbolMatches(feed?.production_metrics||[],selectedProduct);const prices=(feed?.public_price_metrics||[]).filter(m=>m.symbol===selectedProduct||m.symbol===(selectedProduct==="铜"?"铜":selectedProduct));const trade=symbolMatches(feed?.trade_metrics||[],selectedProduct);const downstream=selectedProduct==="铜"||selectedProduct==="铝"?(feed?.downstream_metrics||[]):[];
+      let body:React.ReactNode;
+      if(metric==="价格基准"){body=pqs.length?<><Table columns={["市场","价格类型","规格 / 合约","价格","单位","日变化","周变化","更新时间","来源","原文","数据状态"]} rows={pqs.map(q=>[q.market_type,q.price_kind,q.contract||q.specification,fmt(q.price),q.unit,percent(q.day_change),percent(q.week_change),dateTime(q.updated_at),q.source,q.source_url,q.data_status])}/><p className="metric-note">期货收盘、现货快照和行业评估价保留各自口径，不混作同一基准。</p>{pqs.forEach(q=>q.source_url&&sources.push([q.source,q.source_url]))}</>:<div className="empty-record">当前品种没有已接入的可核验价格数据。</div>;}
+      else if(metric==="现货与进口信号"){
+        const spot=pqs.filter(q=>q.market_type!=="期货");
+        body=(<>
+          {spot.length>0 ? <Table columns={["市场","价格类型","规格","价格","单位","日变化","更新时间","来源","原文","数据状态"]} rows={spot.map(q=>[q.market_type,q.price_kind,q.specification,fmt(q.price),q.unit,percent(q.day_change),dateTime(q.updated_at),q.source,q.source_url,q.data_status])}/> : null}
+          {prices.length>0 ? <>
+            <div className="metric-highlight"><b>{prices[0].metric}</b><strong>{fmt(prices[0].value,1)} {prices[0].unit}</strong><small>{prices[0].period} · {prices[0].region} · 官方统计监测价，不等同于实时成交价</small></div>
+            <Table columns={["指标","价格","单位","统计期","较上期变化","地区","来源","原文"]} rows={prices.map(m=>[m.metric,fmt(m.value,1),m.unit,m.period,m.change==null?"未披露":percent(m.change),m.region,m.source_name,m.source_url])}/>
+          </> : null}
+          {!spot.length&&!prices.length ? <div className="empty-record">当前品种暂未接入免费公开的现货/进口溢价数值。</div> : null}
+        </>);
+        spot.forEach(q=>q.source_url&&sources.push([q.source,q.source_url]));prices.forEach(m=>m.source_url&&sources.push([m.source_name,m.source_url]));
+      }
+      else if(metric==="库存"){body=inventory.length?<><Table columns={["指标","数值","单位","本周变化","统计周期","统计范围","来源","原文","数据质量"]} rows={inventory.map(m=>[m.metric,fmt(m.value),m.unit,m.change==null?"未披露":fmt(m.change),m.period,m.region||"—",m.source_name,m.source_url,`${m.quality?.source_level||"unknown"}/${m.quality?.authorization||"unknown"}/${m.quality?.freshness||"unknown"}`])}/><p className="metric-note">库存统计范围可能不同，请勿直接相加。</p></>:<div className="empty-record">当前品种没有已接入的公开库存数值；不同库存统计范围不可直接相加。</div>;inventory.forEach(m=>m.source_url&&sources.push([m.source_name,m.source_url]));}
+      else if(metric==="供给与贸易"){body=<>{production.length>0&&<><div className="metric-highlight"><b>{production[0].period} {production[0].metric}</b><strong>{fmt(production[0].value,1)} {production[0].unit}</strong><small>{production[0].year_change==null?"同比未披露":`${percent(production[0].year_change)} 同比`}</small></div><Table columns={["指标","产量","单位","统计期","同比","统计范围","发布来源","原文"]} rows={production.map(m=>[m.metric,fmt(m.value,1),m.unit,m.period,m.year_change==null?"未披露":percent(m.year_change),m.region,m.source_name,m.source_url])}/><p className="metric-note">该指标为国家统计局规模以上工业产量；不代表全口径供需平衡。</p></>}{trade.length>0&&<Table columns={["指标","数量","单位","统计期","同比","范围","来源","原文"]} rows={trade.map(m=>[m.metric,fmt(m.value,1),m.unit,m.period,m.year_change==null?"未披露":percent(m.year_change),m.region,m.source_name,m.source_url])}/>} {!production.length&&!trade.length&&<div className="empty-record">{selectedProduct}：当前接入范围内未取得可核验的对应金属产量与贸易序列，不以行业转载或链接目录代替官方数值。</div>}<p className="metric-note">海关数据按 HS 商品编码统计；合并商品口径不等同于单一金属品项。</p></>;production.concat(trade).forEach(m=>m.source_url&&sources.push([m.source_name,m.source_url]));sources.push(["国家统计局数据发布","https://www.stats.gov.cn/sj/zxfb/"],["海关统计数据在线查询","https://stats.customs.gov.cn/"]);}
+      else{body=<>{operating.length>0&&<Table columns={["指标","当前值","单位","环比","同比","统计周期","来源","原文","数据质量"]} rows={operating.map(m=>[m.metric,fmt(m.value,1),m.unit,m.change==null?"未披露":percent(m.change),m.year_change==null?"未披露":percent(m.year_change),m.period,m.source_name,m.source_url,`${m.quality?.source_level||"unknown"}/${m.quality?.authorization||"unknown"}/${m.quality?.freshness||"unknown"}`])}/>}{downstream.length>0&&<><Table columns={["下游产量代理指标","累计产量","单位","统计期","同比","统计范围","来源","原文"]} rows={downstream.map(m=>[m.metric,fmt(m.value,1),m.unit,m.period,m.year_change==null?"未披露":percent(m.year_change),m.region,m.source_name,m.source_url])}/><p className="metric-note">新能源汽车、集成电路、太阳能电池为终端行业产量代理指标，不等同于金属消费量。</p></>}{!operating.length&&!downstream.length&&<div className="empty-record">当前品种暂无可核验的加工费、开工率或官方下游行业代理数据；不会用估算值补齐。</div>}</> ;operating.concat(downstream).forEach(m=>m.source_url&&sources.push([m.source_name,m.source_url]));}
+      return <section className="metric-section" id={`industry-metric-${index}`} key={metric}><h2>{selectedProduct} · {metric}</h2><p className="metric-description">{description}</p>{body}<div className="source-list"><b>数据来源与指标入口</b><div>{[...new Map(sources.filter(([,u])=>!!u).map(x=>[x[1],x])).values()].map(([label,url])=><a key={url} href={url} target="_blank" rel="noreferrer">{label}</a>)}</div></div></section>;})}</section></div></main>;
 
-  return <main className="shell">
-    <header className="topbar"><a className="brand" href="#top"><span className="brand-mark">M</span><span>金属行情决策台<small>METALS MARKET INTELLIGENCE</small></span></a><div className="top-meta"><span className="pulse" />公开数据看板 <span className="divider" /> <a href="https://promaterial-report-2xc8a8yki3qyucks73s4yr.streamlit.app/" target="_blank" rel="noreferrer">打开 Streamlit 版本 ↗</a></div></header>
-    <section className="hero" id="top"><div><div className="eyebrow">MARKET SNAPSHOT <span>{feed?.freshness_label ?? "连接数据中"}</span></div><h1>金属行情，<em>一屏掌握。</em></h1><p>来自交易所及公开渠道的行情与趋势信息，展示口径和数据时间一并标注。</p></div><div className="hero-stats"><div><b>{feed?.quotes.length ?? "—"}</b><span>可用品种</span></div><div><b>{feed ? new Date(feed.as_of).toLocaleDateString("zh-CN") : "—"}</b><span>最近数据日</span></div></div></section>
-    <section className="market-section"><div className="section-head"><div><div className="eyebrow">MARKET BOARD</div><h2>金属行情</h2></div><div className="source-label">数据源：{feed?.source_name || "读取中"}</div></div>
-      <nav className="filters">{groups.map((g) => <button key={g} className={g === group ? "active" : ""} onClick={() => setGroup(g)}>{g}</button>)}</nav>
-      {error && <div className="notice">{error} {feed?.message}</div>}
-      {!feed && !error && <div className="loading">正在读取官方行情数据…</div>}
-      {feed && <div className="quote-grid">{visible.map((q) => <article className="quote-card" key={`${q.name}-${q.contract}`}><div className="quote-title"><div><span className="metal-dot" />{q.name}</div><span className="contract">{q.contract || "主力合约"}</span></div><div className="price">{fmt(q.price)}<small>{q.unit}</small></div><div className="changes"><span className={q.day_change >= 0 ? "up" : "down"}>日 {q.day_change > 0 ? "+" : ""}{fmt(q.day_change)}%</span><span className={q.week_change >= 0 ? "up" : "down"}>周 {q.week_change > 0 ? "+" : ""}{fmt(q.week_change)}%</span></div><p>{q.signal}</p><footer>{q.source} <span>{new Date(q.updated_at).toLocaleString("zh-CN", { hour12: false })}</span></footer></article>)}</div>}
-      <p className="method-note">行情仅展示当前已接入且有有效趋势数据的品种；交易所收盘报价不代表盘中实时成交价。{feed?.message}</p>
-    </section>
-    <section className="assistant-section"><div className="assistant-intro"><div className="eyebrow">AI MARKET ASSISTANT</div><h2>行情助手</h2><p>基于当前页面行情回答问题，并区分数据事实与分析判断。</p><div className="assistant-tip">回答会引用当前可见行情。不要将模型分析视作投资建议。</div></div><div className="chat-panel"><div className="chat-head"><span className="assistant-avatar">AI</span><div><b>市场分析助手</b><small>行情上下文已连接</small></div><span className="online">在线</span></div><div className="chat-messages">{messages.length === 0 && <div className="welcome"><span>你好，我可以帮你解读当前金属行情。</span><small>例如：哪些品种本周走强？铜的周度趋势怎么样？</small></div>}{messages.map((m, i) => <div key={i} className={`message ${m.role}`}>{m.content}</div>)}{sending && <div className="message assistant">正在分析当前行情…</div>}</div><form className="chat-form" onSubmit={ask}><input value={question} onChange={(e) => setQuestion(e.target.value)} placeholder="问问行情助手…" maxLength={1000} /><button disabled={sending || !question.trim()}>发送 <span>↑</span></button></form></div></section>
-    <footer className="page-footer"><span>© 金属行情决策台</span><span>行情数据按来源披露的时间和口径展示</span></footer>
+  if(page==="news")return <main className="streamlit-shell">{topbar}<div className="backline">{backButton}</div><div className="intel-head"><div><h1>稀土消息与机构判断</h1><p>仅显示本月内容，按发布时间由新到旧；点击加粗标题阅读原文。</p></div><div className="intel-count">本月 {intelligenceItems.length} 条 · 消息 {news.length} / 机构 {analysis.length} · 更新于 {intel?dateTime(intel.fetched_at):"读取中"}</div></div><p className="muted">机构观点按来源名与标题关键词识别；当前为 Google News 检索结果，不代表已覆盖全部研究机构或研报。</p><div className="news-columns">{[news,analysis].map((items,i)=><section key={i}><h2>{i===0?"消息面":"机构观点"}</h2>{items.map(intelCard)}</section>)}</div>{intel?.unavailable_sources?.length?<div className="warning">以下来源当前无法连接：{intel.unavailable_sources.join("、")}。系统没有使用替代内容填充。</div>:null}<details className="coverage"><summary>数据覆盖与连接说明</summary><p>{intel?.discovery_note}</p><p>未接入正文摘要：SMM、安泰科、Fastmarkets、Argus 等来源存在授权或访问限制；当前不会抓取或转述其付费正文。</p></details></main>;
+
+  const strongest=feed?.quotes.reduce((a,b)=>a.day_change>b.day_change?a:b),weakest=feed?.quotes.reduce((a,b)=>a.day_change<b.day_change?a:b),active=feed?.quotes.reduce((a,b)=>(a.volume||0)>(b.volume||0)?a:b);
+  return <main className="streamlit-shell">{topbar}<section className="hero"><div className="hero-main"><div><div className="eyebrow">VERIFIED METALS MARKET · DAILY</div><h1>金属行情决策台</h1><div className="hero-copy">国内现货 · 国内期货 · 国际基准 ｜ 每个价格都可追溯到原始来源</div></div><div className="hero-date"><b>{feed?new Date(feed.as_of).toLocaleDateString("zh-CN",{month:"2-digit",day:"2-digit"}):"—"}</b><span>{feed?new Date(feed.as_of).getFullYear():""} / 行情数据</span></div></div><div className="hero-meta"><span>数据时点 <strong>{feed?dateTime(feed.as_of):"读取中"}</strong></span><span>趋势区间 <strong>{feed?.quotes[0]?.trend_dates?.[0]||"—"} — {feed?.quotes[0]?.trend_dates?.slice(-1)[0]||"—"}</strong></span><span>来源 <strong>{feed?.source_name||"读取中"}</strong></span><span>状态 <strong className="status">{feed?.freshness_label||"读取中"}</strong></span></div></section>
+    {feed?.message&&<div className="source-warning">{feed.message}</div>}{error&&<div className="source-warning">{error}</div>}<button className="agent-fab" onClick={()=>go("agent")}>✦ AI 决策助手</button>
+    {feed&&<><section className="market-cards">{[["今日领涨",strongest,percent(strongest?.day_change)],["今日领跌",weakest,percent(weakest?.day_change)],["成交最活跃",active,active?.volume==null?"—":`${fmt(active.volume,0)} 手`],["行情覆盖",feed.quotes[0],`${feed.quotes.length} 个品种 · 全部可追溯`]].map(([label,q,detail])=>{const quote=q as Quote;return <article className={`market-card ${changeClass(quote?.day_change)}`} key={String(label)}><div className="label">{String(label)}</div><div className="metal"><strong>{quote?.name||"—"}</strong><span className="symbol">{quote?.contract||""}</span></div><div className="summary-price">{fmt(quote?.price)} {quote?.unit}</div><div className="delta">{String(detail)}</div><svg viewBox="0 0 100 44" preserveAspectRatio="none"><polyline fill="none" points={(quote?.trend||[]).map((v,i)=>`${i*100/Math.max(1,quote.trend.length-1)},${38-(v-Math.min(...quote.trend))*32/((Math.max(...quote.trend)-Math.min(...quote.trend))||1)}`).join(" ")}/></svg></article>;})}</section><div className="summary-strip"><b>阅读方式：</b>先看领涨、领跌和成交活跃度，再按金属类别查看日/周/三个月/同比。点击任意行情行，可核验来源、时间戳、原始数据和计算口径。</div></>}
+    <section className="market-section"><div className="section-title"><h2>金属行情</h2><span>{feed?.quotes.length||0} 个有有效趋势数据的品种</span></div><div className="market-controls"><label>视图<select value={group} onChange={e=>setGroup(e.target.value)}><option>我的关注</option><option>全部品种</option>{groups.map(g=><option key={g}>{g}</option>)}</select></label><label>关注品种<select multiple value={watch} onChange={e=>setWatch([...e.target.selectedOptions].map(o=>o.value))}>{feed?.quotes.map(q=><option key={q.name}>{q.name}</option>)}</select></label><label>搜索品种或合约<input value={search} onChange={e=>setSearch(e.target.value)} placeholder="例如：铜、镍、AU……"/></label></div>{!feed&&!error&&<div className="empty-record">正在读取官方行情与历史趋势……</div>}{feed&&groups.map(category=>{const rows=visible.filter(q=>q.category===category);if(!rows.length)return null;return <section className="quote-group" key={category}><div className="section-title"><h3>{category}</h3><span>{rows.length} 个品种 · 点击任意一行查看来源</span></div><div className="table-wrap"><table className="market-table"><thead><tr>{["品种","规格 / 合约","最新价","单位","日","周","3个月","同比","近三个月周度走势","一句话要点","状态"].map(t=><th key={t}>{t}</th>)}</tr></thead><tbody>{rows.map(q=><tr key={q.symbol} onClick={()=>setSelected(q)} tabIndex={0} onKeyDown={e=>e.key==="Enter"&&setSelected(q)}><td><b>{q.name}</b></td><td>{q.contract||q.specification}</td><td>{fmt(q.price)}</td><td>{q.unit}</td><td className={changeClass(q.day_change)}>{percent(q.day_change)}</td><td className={changeClass(q.week_change)}>{percent(q.week_change)}</td><td className={changeClass(q.month_change)}>{percent(q.month_change)}</td><td className={changeClass(q.year_change)}>{percent(q.year_change)}</td><td><svg className="sparkline" viewBox="0 0 100 40" preserveAspectRatio="none"><polyline fill="none" points={q.trend.map((v,i)=>`${i*100/Math.max(1,q.trend.length-1)},${35-(v-Math.min(...q.trend))*30/((Math.max(...q.trend)-Math.min(...q.trend))||1)}`).join(" ")}/></svg></td><td>{q.signal}</td><td>{q.data_status}</td></tr>)}</tbody></table></div></section>})}{feed&&!visible.length&&<div className="empty-record">当前筛选条件没有匹配的品种。</div>}<p className="muted">数据不会使用静态数值填充。期货来自上期所官方收盘；现货仅展示公开且有趋势序列的品种。</p></section>
+    <section className="industry-summary"><div className="intel-head"><div><h2>产业链数据摘要</h2></div><button className="secondary-button" onClick={()=>go("industry")}>查看产业链数据详情 →</button></div><div className="intel-head"><div><h2>产业链资讯摘要</h2><p>实时资讯与专家分析分开展示；按发布时间更新，点击标题阅读来源原文。</p></div></div><div className="news-columns summary-news">{[[news,"实时热门资讯","市场动态、供应变化与政策消息",newsPage,setNewsPage],[analysis,"行业分析（专家分析）","来源或标题标记研究、报告、预测或分析观点",analysisPage,setAnalysisPage]].map(([items,title,subtitle,current,setter])=>{const list=items as IntelItem[],p=current as number,update=setter as (n:number)=>void;return <section key={String(title)}><div className="section-title"><h3>{String(title)}</h3><span>{String(subtitle)}</span></div>{newsError&&<div className="empty-record">{newsError}</div>}{list.slice(p*4,(p+1)*4).map(intelCard)}{pageControls(list,p,update,String(title))}</section>})}</div><details className="coverage"><summary>数据覆盖与连接说明</summary><p>{intel?.discovery_note||"资讯按公开检索结果进行分类、去重和时间排序；来源与原文链接一并展示。"}</p></details></section>
+    <div className="page-footer"><span>数据时点及来源以官方披露为准。趋势是基于公开历史行情的计算结果。</span><button className="secondary-button" onClick={()=>window.location.reload()}>立即刷新</button></div>
+    {selected&&<div className="modal-backdrop" onClick={()=>setSelected(null)}><section className="quote-dialog" role="dialog" aria-modal="true" onClick={e=>e.stopPropagation()}><div className="dialog-head"><h2>{selected.name} · 数据来源与口径</h2><button onClick={()=>setSelected(null)}>×</button></div><div className="source-card"><b>{selected.source}</b><br/>{selected.market_type} · {selected.price_kind} · {selected.contract||selected.specification}<br/>行情时间：{dateTime(selected.updated_at)} · 状态：{selected.data_status}</div><div className="change-grid"><div><span>最新价</span><b>{fmt(selected.price)} {selected.unit}</b><i>{percent(selected.day_change)}</i></div><div><span>当日最高 / 最低</span><b>{fmt(selected.high)}</b><i>最低 {fmt(selected.low)}</i></div><div><span>成交量 / 持仓量</span><b>{selected.volume==null?"—":`${fmt(selected.volume,0)} 手`}</b><i>持仓 {selected.open_interest==null?"—":fmt(selected.open_interest,0)}</i></div></div><div className="chart-box"><div className="chart-label">历史走势</div><svg viewBox="0 0 600 180" preserveAspectRatio="none"><polyline fill="none" points={selected.trend.map((v,i)=>`${i*600/Math.max(1,selected.trend.length-1)},${160-(v-Math.min(...selected.trend))*140/((Math.max(...selected.trend)-Math.min(...selected.trend))||1)}`).join(" ")}/></svg></div><h3>变化率</h3><div className="change-grid four">{[["日",selected.day_change],["周",selected.week_change],["3个月",selected.month_change],["同比",selected.year_change]].map(([label,value])=><div key={String(label)}><span>{String(label)}</span><b className={changeClass(value as number|null)}>{percent(value as number|null)}</b></div>)}</div><div className="formula"><b>计算口径：</b>{selected.calculation_note||"以数据源公布口径为准。"}</div><div className="dialog-links"><a href={selected.source_url} target="_blank" rel="noreferrer">打开官方行情页面 ↗</a>{selected.methodology_url&&<a href={selected.methodology_url} target="_blank" rel="noreferrer">查看来源说明 ↗</a>}<a href={`/?page=industry&symbol=${encodeURIComponent(selected.name)}`}>查看该品种关联的产业链数据 →</a></div><details><summary>查看本品种结构化原始字段</summary><pre>{JSON.stringify({品种:selected.name,合约:selected.contract,最新价:selected.price,单位:selected.unit,最高价:selected.high,最低价:selected.low,成交量:selected.volume,持仓量:selected.open_interest,更新时间:selected.updated_at,来源:selected.source,机器接口:selected.raw_source_url},null,2)}</pre><a download={`${selected.name}-${selected.contract}.json`} href={`data:application/json;charset=utf-8,${encodeURIComponent(JSON.stringify(selected,null,2))}`}>下载本品种 JSON</a></details><p className="muted">原始链接用于交叉核验。交易所数据可能在结算完成后更新，页面以来源时间戳为准。</p></section></div>}
   </main>;
 }
