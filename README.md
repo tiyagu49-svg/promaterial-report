@@ -4,6 +4,8 @@
 
 在线体验：<https://promaterial-report-2xc8a8yki3qyucks73s4yr.streamlit.app/>
 
+Vercel 版（Next.js 前端 + Python Functions）部署配置见 [`docs/vercel-deployment.md`](./docs/vercel-deployment.md)。两版并行维护，现有 Streamlit 入口和分享地址继续可用。
+
 代码仓库：<https://github.com/tiyagu49-svg/promaterial-report>
 
 ## 项目定位
