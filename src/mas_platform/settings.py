@@ -95,6 +95,26 @@ def _load_dotenv() -> None:
             os.environ.setdefault(key.strip(), value.strip().strip('"').strip("'"))
 
 
+def _streamlit_secret(env_key: str, field: str) -> str | None:
+    """Read a Streamlit Cloud secret, when running inside a Streamlit app."""
+    try:
+        import streamlit as st
+        from streamlit.errors import StreamlitSecretNotFoundError
+    except ImportError:
+        return None
+    try:
+        secrets = st.secrets
+    except StreamlitSecretNotFoundError:
+        return None
+
+    value = secrets.get(env_key)
+    if value is None:
+        llm_secrets = secrets.get("llm", {})
+        if hasattr(llm_secrets, "get"):
+            value = llm_secrets.get(field)
+    return str(value) if value not in (None, "") else None
+
+
 def _read_yaml(path: Path) -> dict[str, Any]:
     if not path.exists():
         return {}
@@ -117,4 +137,8 @@ def load_settings(config_dir: str | Path | None = None) -> Settings:
     for env_key, field in env_map.items():
         if os.environ.get(env_key):
             llm[field] = os.environ[env_key]
+            continue
+        secret = _streamlit_secret(env_key, field)
+        if secret is not None:
+            llm[field] = secret
     return Settings.model_validate(data)
