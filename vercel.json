@@ -2,6 +2,14 @@
   "$schema": "https://openapi.vercel.sh/vercel.json",
   "functions": {
     "api/market.py": { "maxDuration": 60 },
+    "api/chat.py": { "maxDuration": 60 },
+    "api/intelligence.py": { "maxDuration": 60 }
+  }
+}
+{
+  "$schema": "https://openapi.vercel.sh/vercel.json",
+  "functions": {
+    "api/market.py": { "maxDuration": 60 },
     "api/chat.py": { "maxDuration": 60 }
   }
 }
