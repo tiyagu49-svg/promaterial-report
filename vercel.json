@@ -2,9 +2,6 @@
   "$schema": "https://openapi.vercel.sh/vercel.json",
   "functions": {
     "api/market.py": { "maxDuration": 60 },
-    "api/chat.py": { "maxDuration": 60 },
-    "api/**/*.py": {
-      "excludeFiles": "{tests/**,docs/**,evaluation/**,runtime/**,tmp/**,*.pdf,*.docx,*.xlsx,*.csv}"
-    }
+    "api/chat.py": { "maxDuration": 60 }
   }
 }
