@@ -18,3 +18,5 @@
 .card-detail-button:hover,.row-detail-button:hover{background:#edf3f6;border-color:#a9c5d3;color:#173f58}
 .row-detail-button{width:30px;height:30px;margin:auto}
 .market-table tbody tr:focus-visible{outline:2px solid #6b9bb3;outline-offset:-2px}
+.market-table td:nth-child(10){white-space:nowrap;min-width:0;max-width:none}
+.market-table td:nth-child(11){white-space:normal;min-width:220px;max-width:350px}
