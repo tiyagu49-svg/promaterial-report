@@ -147,7 +147,7 @@ def _session_on_or_before(
         if candidate not in memo:
             memo[candidate] = _shfe_payload(client, candidate)
         payload = memo[candidate]
-        if payload and payload.get("o_curinstrument"):
+        if payload and any(str(row.get("PRODUCTGROUPID", "")).strip().lower() in SHFE_PRODUCTS and str(row.get("DELIVERYMONTH", "")).strip().isdigit() and _as_float(row.get("CLOSEPRICE")) is not None for row in payload.get("o_curinstrument", [])):
             return candidate, payload
     return None
 
