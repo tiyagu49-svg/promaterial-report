@@ -1,4 +1,4 @@
-"""Streamlit Community Cloud entry point."""
+"""Streamlit Cloud entry point for the evidence-grounded P0/P1 market Agent."""
 from __future__ import annotations
 
 import sys
