@@ -9,10 +9,20 @@ from urllib.parse import quote as url_quote
 from zoneinfo import ZoneInfo
 
 import pandas as pd
+from mas_platform.settings import load_settings
+
 import streamlit as st
 import streamlit.components.v1 as components
 
-from mas_platform.app import build_platform
+from mas_platform.decision import (
+    analyze_market_question,
+    build_evidence_bundle,
+    classify_market_task,
+    render_market_workflow_markdown,
+    run_market_workflow,
+)
+from mas_platform.decision.single_agent import render_analysis_markdown
+from mas_platform.llm import make_llm_client
 from mas_platform.reports.market_feed import MarketFeed, load_market_feed
 from mas_platform.reports.market_intelligence import MarketQuote
 from mas_platform.reports.market_data import SpotQuote
@@ -104,13 +114,9 @@ def _retain_recent_intelligence(intelligence: IntelligenceFeed) -> IntelligenceF
 
 
 @st.cache_resource(show_spinner=False)
-def _cached_agent_platform():
-    """Build the existing agent runtime for the web entry point.
-
-    The web app uses auto approval because the panel is an analysis surface;
-    destructive tools remain unavailable to the manager's default tool set.
-    """
-    return build_platform(human_mode="auto_approve")
+def _cached_market_llm():
+    """Build the configured DeepSeek-compatible client for the P0 baseline."""
+    return make_llm_client(load_settings().llm)
 
 
 def _navigate_to(page: str, **params: str) -> None:
@@ -278,7 +284,7 @@ def _quote_frame(quotes: list[MarketQuote]) -> pd.DataFrame:
         "单位": quote.unit,
         "日": quote.day_change,
         "周": quote.week_change,
-        "3个月": quote.month_change,
+        "3个月": quote.three_month_change,
         "同比": quote.year_change,
         "近三个月周度走势": _sparkline_uri(quote.trend, quote.day_change),
         "一句话要点": quote.signal,
@@ -290,7 +296,7 @@ def _change_cards(quote: MarketQuote) -> str:
     periods = [
         ("日", quote.day_change),
         ("周", quote.week_change),
-        ("3个月", quote.month_change),
+        ("3个月", quote.three_month_change),
         ("同比", quote.year_change),
     ]
     cards = []
@@ -507,45 +513,119 @@ def _agent_evidence_context(feed: MarketFeed) -> str:
 
 
 def _render_agent_page(feed: MarketFeed) -> None:
-    """Render the market decision agent as a separate conversational page."""
+    """Render the stateless, single-agent evidence-grounded baseline."""
     back, _ = st.columns([1, 5])
     if back.button("← 返回行情首页", key="return_to_dashboard"):
         _navigate_to("dashboard")
     st.markdown(
         "<section class='agent-page-head'><h1>AI 决策助手</h1>"
-        "<p>基于当前已核验的行情与产业链数据进行对话；回答会区分事实、推断和缺失证据。</p></section>",
+        "<p>每轮分析使用固定行情快照，结论附证据引用；回答区分事实、推断和缺失证据。</p></section>",
         unsafe_allow_html=True,
     )
     st.caption(f"数据时点：{feed.as_of.astimezone(SHANGHAI):%Y-%m-%d %H:%M} · {feed.freshness_label} · 分析结果需人工复核，不构成采购指令。")
+    st.caption("P1 固定分析流程：简单事实问答保留 P0 基线；综合、数值运算和采购情景进入可追踪工作流。")
 
     history = st.session_state.setdefault("web_agent_messages", [])
     prompt = st.chat_input("询问金属行情、产业链变化或需要核验的证据……")
     if prompt:
+        pending_question = st.session_state.pop("pending_market_question", None)
+        effective_question = (
+            f"原问题：{pending_question}\n用户补充：{prompt}" if pending_question else prompt
+        )
         history.append({"role": "user", "content": prompt})
-        conversation = "\n".join(
-            f"{'用户' if item['role'] == 'user' else '助手'}：{item['content']}"
-            for item in history[-12:]
-        )
-        request = (
-            "基于下面已核验的市场证据继续对话。先说明数据时点和口径，区分事实、有限推断与缺失证据；"
-            "使用中文并在事实后附来源 URL，不要虚构行情或库存，也不要给出绑定采购指令。\n\n"
-            f"对话记录：\n{conversation}\n\n市场证据：\n{_agent_evidence_context(feed)}"
-        )
         try:
-            with st.spinner("AI 助手正在整理市场证据……"):
-                outcome = _cached_agent_platform().handle_group_message("@manager " + request)
-            answer = getattr(outcome, "answer", None) or getattr(outcome, "final_answer", None) or str(outcome)
-            if not getattr(outcome, "success", True):
-                answer = f"本次分析未成功：{answer}"
+            evidence = build_evidence_bundle(feed)
+            decision = classify_market_task(effective_question)
+            if decision.requires_clarification:
+                answer = decision.clarification_question or "请补充希望分析的品种和指标。"
+                st.session_state["pending_market_question"] = effective_question
+                run_data = None
+            else:
+                with st.spinner("AI 助手正在整理市场证据……"):
+                    llm = _cached_market_llm()
+                    if decision.route == "fixed_workflow":
+                        run = run_market_workflow(effective_question, evidence, llm)
+                        answer = render_market_workflow_markdown(run, evidence)
+                    else:
+                        run = analyze_market_question(effective_question, evidence, llm)
+                        answer = render_analysis_markdown(run, evidence)
+                run_data = run.model_dump(mode="json")
+            evidence_data = [record.model_dump(mode="json") for record in evidence.records]
+            routing_data = decision.model_dump(mode="json")
         except Exception as exc:
             answer = f"助手暂时无法运行：{type(exc).__name__}: {exc}"
-        history.append({"role": "assistant", "content": answer})
+            run_data, evidence_data, routing_data = None, [], None
+        history.append({
+            "role": "assistant", "content": answer,
+            "run": run_data, "evidence": evidence_data, "routing": routing_data,
+        })
 
     if not history:
         st.info("可以从一个具体问题开始，例如：铜价近期变化有哪些可核验的证据？")
     for item in history:
         with st.chat_message(item["role"]):
             st.markdown(item["content"])
+            run_data = item.get("run")
+            routing = item.get("routing")
+            if item["role"] == "assistant" and routing:
+                route_label = "固定工作流" if routing["route"] == "fixed_workflow" else "单 Agent 基线"
+                st.caption(f"任务分类：{routing['task_type']} · 路由：{route_label} · {routing['reason']}")
+            if item["role"] == "assistant" and run_data:
+                usage = run_data.get("usage", {})
+                st.caption(
+                    f"{run_data['provider']} / {run_data['model']} · {run_data['prompt_version']} "
+                    f"(prompt {run_data['prompt_hash'][:12]}) · "
+                    f"snapshot {run_data['snapshot_id']} · {run_data['latency_s']:.2f}s · "
+                    f"tokens {usage.get('total_tokens', 'n/a')} · run {run_data['run_id']}"
+                )
+                with st.expander("查看本次证据快照"):
+                    records = item.get("evidence", [])
+                    used_ids = {
+                        evidence_id
+                        for claim in (run_data.get("analysis") or {}).get("claims", [])
+                        for evidence_id in claim.get("evidence_ids", [])
+                    }
+                    used_ids.update(
+                        (run_data.get("analysis") or {}).get("summary", {}).get("evidence_ids", [])
+                    )
+                    st.caption(
+                        f"快照共 {len(records)} 条记录；答案引用 {len(used_ids)} 个证据 ID。"
+                        "先显示答案实际引用的记录。"
+                    )
+                    for record in sorted(
+                        records,
+                        key=lambda value: (value["evidence_id"] not in used_ids, value["kind"], value["evidence_id"]),
+                    ):
+                        facts = record.get("facts", {})
+                        observed = record.get("observed_at", "未知")
+                        fetched = record.get("fetched_at") or "未提供"
+                        name = facts.get("name") or facts.get("symbol") or facts.get("metric") or facts.get("company") or "证据记录"
+                        cited = "已引用" if record["evidence_id"] in used_ids else "未引用"
+                        label = f"{cited} · {name} · {record['evidence_id']}"
+                        with st.expander(label):
+                            st.caption(f"类型：{record['kind']} · 来源：{record['source_name']}")
+                            st.caption(f"观察时间：{observed} · 抓取时间：{fetched}")
+                            if record.get("source_url"):
+                                st.markdown(f"[打开原始来源]({record['source_url']})")
+                            else:
+                                st.caption("未提供原始来源链接。")
+                            if record.get("quality"):
+                                st.markdown("**数据质量与口径元数据**")
+                                st.json(record["quality"], expanded=False)
+                            st.markdown("**本条记录的原始结构化事实**")
+                            st.json(facts, expanded=False)
+                if run_data.get("workflow_version"):
+                    with st.expander("查看固定工作流执行轨迹"):
+                        st.caption(
+                            f"{run_data['workflow_version']} · 修订次数 {run_data.get('revision_count', 0)} · "
+                            f"Reviewer：{('通过' if (run_data.get('review') or {}).get('approved') else '未通过/未完成')}"
+                        )
+                        for stage in run_data.get("stage_trace", []):
+                            st.markdown(
+                                f"- **{stage['stage']}**：{stage['status']} · "
+                                f"{stage['latency_s']:.2f}s · {stage.get('usage', {}).get('total_tokens', 0)} tokens"
+                                + (f" · {stage['error']}" if stage.get("error") else "")
+                            )
 
 
 def _quality_label(quality: object) -> str:

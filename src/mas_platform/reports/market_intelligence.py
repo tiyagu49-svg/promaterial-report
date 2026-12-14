@@ -20,7 +20,8 @@ class MarketQuote(BaseModel):
     unit: str
     day_change: float
     week_change: float
-    month_change: float
+    month_change: float | None = None
+    three_month_change: float | None = None
     year_change: float | None = None
     trend: list[float] = Field(min_length=2)
     signal: str
