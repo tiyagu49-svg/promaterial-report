@@ -41,7 +41,7 @@ def test_unconfigured_market_feed_never_falls_back_to_demo(monkeypatch):
     feed = load_market_feed(include_public=False)
     assert feed.quotes == []
     assert feed.freshness_label == "无可用数据"
-    assert "不展示任何模拟现货价格" in feed.message
+    assert "不展示模拟现货价格" in feed.message
 
 
 def test_shfe_feed_uses_most_active_contract_and_verified_history():

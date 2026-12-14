@@ -16,7 +16,7 @@ class LLMSettings(BaseModel):
     provider: str = "deepseek"
     base_url: str = "https://api.deepseek.com"
     api_key: str = ""
-    model: str = "deepseek-chat"
+    model: str = "deepseek-v4-pro"
     temperature: float = 0.2
     max_tokens: int = 4096
     timeout_s: float = 120
@@ -107,11 +107,14 @@ def _streamlit_secret(env_key: str, field: str) -> str | None:
     except StreamlitSecretNotFoundError:
         return None
 
-    value = secrets.get(env_key)
-    if value is None:
-        llm_secrets = secrets.get("llm", {})
-        if hasattr(llm_secrets, "get"):
-            value = llm_secrets.get(field)
+    try:
+        value = secrets.get(env_key)
+        if value is None:
+            llm_secrets = secrets.get("llm", {})
+            if hasattr(llm_secrets, "get"):
+                value = llm_secrets.get(field)
+    except StreamlitSecretNotFoundError:
+        return None
     return str(value) if value not in (None, "") else None
 
 

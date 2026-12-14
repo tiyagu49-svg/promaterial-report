@@ -27,7 +27,8 @@ class handler(BaseHTTPRequestHandler):
             quotes.extend({
                 "symbol": spot.symbol, "name": spot.name, "specification": spot.specification or "公开日度行情",
                 "price": spot.price, "unit": spot.unit, "day_change": spot.day_change or 0,
-                "week_change": spot.week_change or 0, "month_change": spot.month_change or 0,
+                "week_change": spot.week_change or 0, "month_change": spot.month_change,
+                "three_month_change": None,
                 "year_change": spot.year_change, "trend": spot.trend, "trend_dates": [d.isoformat() for d in spot.trend_dates],
                 "signal": "现货公开日度行情；趋势来自最近7天公开序列。", "source": spot.source_name,
                 "source_url": spot.source_url, "raw_source_url": spot.source_url,

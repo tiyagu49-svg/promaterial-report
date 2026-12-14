@@ -20,3 +20,5 @@
 .market-table tbody tr:focus-visible{outline:2px solid #6b9bb3;outline-offset:-2px}
 .market-table td:nth-child(10){white-space:nowrap;min-width:0;max-width:none}
 .market-table td:nth-child(11){white-space:normal;min-width:220px;max-width:350px}
+
+.agent-evidence{margin-top:12px;border-top:1px solid var(--line);padding-top:10px;font-size:12px}.agent-evidence details{padding:8px 0}.agent-evidence pre{white-space:pre-wrap;overflow-wrap:anywhere;background:#f3f6f7;padding:10px;border-radius:6px}.agent-evidence summary{font-weight:600}

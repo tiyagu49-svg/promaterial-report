@@ -147,7 +147,16 @@ def _session_on_or_before(
         if candidate not in memo:
             memo[candidate] = _shfe_payload(client, candidate)
         payload = memo[candidate]
-        if payload and any(str(row.get("PRODUCTGROUPID", "")).strip().lower() in SHFE_PRODUCTS and str(row.get("DELIVERYMONTH", "")).strip().isdigit() and _as_float(row.get("CLOSEPRICE")) is not None for row in payload.get("o_curinstrument", [])):
+        # The exchange publishes an intraday row for the current session before
+        # CLOSEPRICE is populated. Treat it as pending and keep looking back
+        # until at least one supported contract has a verified close.
+        has_verified_close = bool(payload) and any(
+            str(row.get("PRODUCTGROUPID", "")).strip().lower() in SHFE_PRODUCTS
+            and str(row.get("DELIVERYMONTH", "")).isdigit()
+            and _as_float(row.get("CLOSEPRICE")) is not None
+            for row in payload.get("o_curinstrument", [])
+        )
+        if payload and payload.get("o_curinstrument") and has_verified_close:
             return candidate, payload
     return None
 
@@ -269,7 +278,7 @@ def load_shfe_feed(
                 unit=unit,
                 day_change=_change(price, baseline_prices["previous"]) or 0.0,
                 week_change=week_change or 0.0,
-                month_change=_change(price, baseline_prices["quarter"]) or 0.0,
+                three_month_change=_change(price, baseline_prices["quarter"]),
                 year_change=_change(price, baseline_prices["year"]),
                 trend=trend_values,
                 trend_dates=trend_dates,
@@ -290,7 +299,7 @@ def load_shfe_feed(
                 previous_settlement=_as_float(row.get("PRESETTLEMENTPRICE")),
                 volume=volume,
                 open_interest=_as_float(row.get("OPENINTEREST")),
-                calculation_note="日/周/三个月/同比均以对应交易日前最近交易日的主力合约收盘价计算；主力合约按当日成交量选择。",
+                calculation_note="日/周/三个月/同比分别以对应交易日前最近交易日的主力合约收盘价计算；本记录未提供单月涨跌幅。主力合约按当日成交量选择。",
                 data_status="官方收盘",
             ))
         return MarketFeed(
