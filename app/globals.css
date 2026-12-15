@@ -51,6 +51,17 @@
 .quote-filter-list li:hover,.quote-filter-list .highlighted,.quote-filter-list [aria-selected="true"]{background:#eaf2f6}
 .quote-filter-list li span,.quote-filter-empty{color:#496274}
 .quote-filter-list li span{text-align:right;overflow-wrap:anywhere}
+.quote-filter-list li strong{margin-right:auto}
+.quote-filter-list .quote-filter-check{
+  display:inline-grid;
+  place-items:center;
+  flex:none;
+  width:15px;
+  height:15px;
+  border:1px solid #9ab0be;
+  border-radius:4px;
+}
+.quote-filter-list [aria-selected="true"] .quote-filter-check{border-color:#315d77;background:#315d77;color:#fff}
 .quote-filter-empty{padding:12px;font-size:12px}
 
 /* Clickable official-market cards with a separate detail action. */

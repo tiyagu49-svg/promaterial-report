@@ -59,7 +59,7 @@ export default function Home() {
   const [feed,setFeed]=useState<Feed|null>(null),[intel,setIntel]=useState<IntelFeed|null>(null),[error,setError]=useState("");
   const [page,setPage]=useState("dashboard"),[symbol,setSymbol]=useState(""),[group,setGroup]=useState("全部品种"),[search,setSearch]=useState(""),[selected,setSelected]=useState<Quote|null>(null);
   const [pendingQuestion,setPendingQuestion]=useState<string|null>(null);
-  const [quoteFilter, setQuoteFilter] = useState("");
+  const [quoteFilter, setQuoteFilter] = useState<ReadonlySet<string>>(() => new Set());
   const [newsPage,setNewsPage]=useState(0),[analysisPage,setAnalysisPage]=useState(0),[messages,setMessages]=useState<ChatMessage[]>([]),[question,setQuestion]=useState(""),[sending,setSending]=useState(false),[newsError,setNewsError]=useState("");
   useEffect(()=>{const params=new URLSearchParams(window.location.search);setPage(params.get("page")||"dashboard");setSymbol(params.get("symbol")||"");},[]);
   useEffect(()=>{fetch("/api/market").then(async r=>{if(!r.ok)throw new Error("行情接口暂时不可用，请稍后刷新。");return r.json();}).then(setFeed).catch((e:Error)=>setError(e.message));fetch("/api/intelligence").then(async r=>{if(!r.ok)throw new Error("资讯接口暂时无法连接。");return r.json();}).then(setIntel).catch((e:Error)=>setNewsError(e.message));},[]);
@@ -67,8 +67,17 @@ export default function Home() {
     const quotes = feed?.quotes ?? [];
     return group === "全部品种" ? quotes : quotes.filter(quote => quote.category === group);
   }, [feed, group]);
-  const selectedQuote = groupQuotes.find(quote => quote.symbol === quoteFilter);
-  const visible = selectedQuote ? [selectedQuote] : groupQuotes.filter(quote => matchesQuote(quote, search));
+  const visible = groupQuotes.filter(quote =>
+    quoteFilter.size > 0 ? quoteFilter.has(quote.symbol) : matchesQuote(quote, search)
+  );
+  function toggleQuote(symbol: string) {
+    setQuoteFilter(previous => {
+      const next = new Set(previous);
+      if (next.has(symbol)) next.delete(symbol);
+      else next.add(symbol);
+      return next;
+    });
+  }
   const intelligenceItems=(intel?.items||[]).filter(i=>i.available).sort((a,b)=>+new Date(b.published_at)-+new Date(a.published_at));
   const news=intelligenceItems.filter(i=>i.kind==="消息面"),analysis=intelligenceItems.filter(i=>i.kind==="机构观点");
   const selectedProduct=symbol||feed?.quotes[0]?.name||"";
@@ -114,12 +123,13 @@ export default function Home() {
   return <main className="streamlit-shell">{topbar}<section className="hero"><div className="hero-main"><div><div className="eyebrow">VERIFIED METALS MARKET · DAILY</div><h1>金属行情决策台</h1><div className="hero-copy">国内现货 · 国内期货 · 国际基准 ｜ 每个价格都可追溯到原始来源</div></div><div className="hero-date"><b>{feed?new Date(feed.as_of).toLocaleDateString("zh-CN",{month:"2-digit",day:"2-digit"}):"—"}</b><span>{feed?new Date(feed.as_of).getFullYear():""} / 行情数据</span></div></div><div className="hero-meta"><span>数据时点 <strong>{feed?dateTime(feed.as_of):"读取中"}</strong></span><span>趋势区间 <strong>{feed?.quotes[0]?.trend_dates?.[0]||"—"} — {feed?.quotes[0]?.trend_dates?.slice(-1)[0]||"—"}</strong></span><span>来源 <strong>{feed?.source_name||"读取中"}</strong></span><span>状态 <strong className="status">{feed?.freshness_label||"读取中"}</strong></span></div></section>
     {feed?.message&&<div className="source-warning">{feed.message}</div>}{error&&<div className="source-warning">{error}</div>}<button className="agent-fab" onClick={()=>go("agent")}>✦ AI 决策助手</button>
     {feed&&<><section className="market-cards">{[["今日领涨",strongest,percent(strongest?.day_change)],["今日领跌",weakest,percent(weakest?.day_change)],["成交最活跃",active,active?.volume==null?"—":`${fmt(active.volume,0)} 手`],["行情覆盖",feed.quotes[0],`${feed.quotes.length} 个品种 · 全部可追溯`]].map(([label,q,detail])=>{const quote=q as Quote;return <article className={`market-card ${changeClass(quote?.day_change)}`} key={String(label)} role="link" tabIndex={0} aria-label={`${String(label)}：点击打开${quote?.name||"金属"}官方行情`} onClick={()=>openOfficial(quote?.source_url||"")} onKeyDown={e=>e.target===e.currentTarget&&e.key==="Enter"&&openOfficial(quote?.source_url||"")}><button className="card-detail-button" aria-label={`查看${quote?.name||"金属"}波动详情`} title="查看波动详情" onClick={e=>{e.stopPropagation();if(quote)setSelected(quote);}}>▥</button><div className="label">{String(label)}</div><div className="metal"><strong>{quote?.name||"—"}</strong><span className="symbol">{quote?.contract||""}</span></div><div className="summary-price">{fmt(quote?.price)} {quote?.unit}</div><div className="delta">{String(detail)}</div><svg viewBox="0 0 100 44" preserveAspectRatio="none"><polyline fill="none" points={(quote?.trend||[]).map((v,i)=>`${i*100/Math.max(1,quote.trend.length-1)},${38-(v-Math.min(...quote.trend))*32/((Math.max(...quote.trend)-Math.min(...quote.trend))||1)}`).join(" ")}/></svg></article>;})}</section><div className="summary-strip"><b>阅读方式：</b>先看领涨、领跌和成交活跃度，再按金属类别查看日/周/三个月/同比。点击行情行可直达官方网页，左侧按钮查看波动详情。</div></>}
-    <section className="market-section"><div className="section-title"><h2>金属行情</h2><span>{feed?.quotes.length||0} 个有有效趋势数据的品种</span></div><div className="market-controls"><label>视图<select value={group} onChange={e=>{setGroup(e.target.value);setQuoteFilter("");}}><option>全部品种</option>{groups.map(g=><option key={g}>{g}</option>)}</select></label><MarketQuoteFilter
+    <section className="market-section"><div className="section-title"><h2>金属行情</h2><span>{feed?.quotes.length||0} 个有有效趋势数据的品种</span></div><div className="market-controls"><label>视图<select value={group} onChange={e=>{setGroup(e.target.value);setQuoteFilter(new Set());setSearch("");}}><option>全部品种</option>{groups.map(g=><option key={g}>{g}</option>)}</select></label><MarketQuoteFilter
       quotes={groupQuotes}
       query={search}
-      selected={selectedQuote}
-      onQueryChange={value => { setSearch(value); setQuoteFilter(""); }}
-      onSelect={value => { setQuoteFilter(value); setSearch(""); }}
+      selected={quoteFilter}
+      onQueryChange={setSearch}
+      onToggle={toggleQuote}
+      onClear={() => { setSearch(""); setQuoteFilter(new Set()); }}
     /></div>{!feed&&!error&&<div className="empty-record">正在读取官方行情与历史趋势……</div>}{feed&&groups.map(category=>{const rows=visible.filter(q=>q.category===category);if(!rows.length)return null;return <section className="quote-group" key={category}><div className="section-title"><h3>{category}</h3><span>{rows.length} 个品种 · 点击任意一行直达官网，点左侧按钮查看波动详情</span></div><div className="table-wrap"><table className="market-table"><thead><tr>{["","品种","规格 / 合约","最新价","单位","日","周","3个月","同比","近三个月周度走势","一句话要点","状态"].map((t,i)=><th key={`${t}-${i}`}>{t}</th>)}</tr></thead><tbody>{rows.map(q=><tr key={q.symbol} onClick={()=>openOfficial(q.source_url)} tabIndex={0} aria-label={`打开${q.name}官方行情`} onKeyDown={e=>e.target===e.currentTarget&&e.key==="Enter"&&openOfficial(q.source_url)}><td><button className="row-detail-button" aria-label={`查看${q.name}波动详情`} title="查看波动详情" onClick={e=>{e.stopPropagation();setSelected(q);}}>▥</button></td><td><b>{q.name}</b></td><td>{q.contract||q.specification}</td><td>{fmt(q.price)}</td><td>{q.unit}</td><td className={changeClass(q.day_change)}>{percent(q.day_change)}</td><td className={changeClass(q.week_change)}>{percent(q.week_change)}</td><td className={changeClass(q.three_month_change)}>{percent(q.three_month_change)}</td><td className={changeClass(q.year_change)}>{percent(q.year_change)}</td><td><svg className="sparkline" viewBox="0 0 100 40" preserveAspectRatio="none"><polyline fill="none" points={q.trend.map((v,i)=>`${i*100/Math.max(1,q.trend.length-1)},${35-(v-Math.min(...q.trend))*30/((Math.max(...q.trend)-Math.min(...q.trend))||1)}`).join(" ")}/></svg></td><td>{q.signal}</td><td>{q.data_status}</td></tr>)}</tbody></table></div></section>})}{feed&&!visible.length&&<div className="empty-record">当前筛选条件没有匹配的品种。</div>}<p className="muted">数据不会使用静态数值填充。期货来自上期所官方收盘；现货仅展示公开且有趋势序列的品种。</p></section>
     <section className="industry-summary"><div className="intel-head"><div><h2>产业链数据摘要</h2></div><button className="secondary-button" onClick={()=>go("industry")}>查看产业链数据详情 →</button></div><div className="intel-head"><div><h2>产业链资讯摘要</h2><p>实时资讯与专家分析分开展示；按发布时间更新，点击标题阅读来源原文。</p></div></div><div className="news-columns summary-news">{[[news,"实时热门资讯","市场动态、供应变化与政策消息",newsPage,setNewsPage],[analysis,"行业分析（专家分析）","来源或标题标记研究、报告、预测或分析观点",analysisPage,setAnalysisPage]].map(([items,title,subtitle,current,setter])=>{const list=items as IntelItem[],p=current as number,update=setter as (n:number)=>void;return <section key={String(title)}><div className="section-title"><h3>{String(title)}</h3><span>{String(subtitle)}</span></div>{newsError&&<div className="empty-record">{newsError}</div>}{list.slice(p*4,(p+1)*4).map(intelCard)}{pageControls(list,p,update,String(title))}</section>})}</div><details className="coverage"><summary>数据覆盖与连接说明</summary><p>{intel?.discovery_note||"资讯按公开检索结果进行分类、去重和时间排序；来源与原文链接一并展示。"}</p></details></section>
     <div className="page-footer"><span>数据时点及来源以官方披露为准。趋势是基于公开历史行情的计算结果。</span><button className="secondary-button" onClick={()=>window.location.reload()}>立即刷新</button></div>

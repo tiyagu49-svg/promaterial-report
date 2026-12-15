@@ -16,19 +16,20 @@ export function matchesQuote(quote: QuoteOption, query: string) {
 type Props = {
   quotes: QuoteOption[];
   query: string;
-  selected: QuoteOption | undefined;
+  selected: ReadonlySet<string>;
   onQueryChange: (query: string) => void;
-  onSelect: (symbol: string) => void;
+  onToggle: (symbol: string) => void;
+  onClear: () => void;
 };
 
-export function MarketQuoteFilter({ quotes, query, selected, onQueryChange, onSelect }: Props) {
+export function MarketQuoteFilter({ quotes, query, selected, onQueryChange, onToggle, onClear }: Props) {
   const id = useId();
   const listId = `${id}-list`;
   const input = useRef<HTMLInputElement>(null);
   const activeOption = useRef<HTMLLIElement>(null);
   const [open, setOpen] = useState(false);
   const [highlight, setHighlight] = useState(-1);
-  const options = selected ? quotes : quotes.filter(quote => matchesQuote(quote, query));
+  const options = quotes.filter(quote => matchesQuote(quote, query));
   const active = open && highlight >= 0 ? options[highlight] : undefined;
 
   useEffect(() => {
@@ -40,16 +41,13 @@ export function MarketQuoteFilter({ quotes, query, selected, onQueryChange, onSe
     setHighlight(-1);
   }
 
-  function choose(quote: QuoteOption) {
-    onSelect(quote.symbol);
-    close();
-  }
-
   return (
     <div className="quote-filter" onBlur={event => {
       if (!event.currentTarget.contains(event.relatedTarget)) close();
     }}>
-      <label htmlFor={id}>搜索品种或合约</label>
+      <label htmlFor={id}>
+        搜索品种或合约{selected.size > 0 && <span> · 已选 {selected.size} 项</span>}
+      </label>
       <div className="quote-filter-field">
         <input
           ref={input}
@@ -60,15 +58,9 @@ export function MarketQuoteFilter({ quotes, query, selected, onQueryChange, onSe
           aria-controls={open ? listId : undefined}
           aria-activedescendant={active ? `${id}-option-${highlight}` : undefined}
           autoComplete="off"
-          value={selected ? [selected.name, selected.contract].filter(Boolean).join(" · ") : query}
-          placeholder="点选品种，或输入名称、合约"
-          onFocus={event => {
-            if (selected) event.currentTarget.select();
-          }}
-          onClick={event => {
-            if (selected && !open) event.currentTarget.select();
-            setOpen(true);
-          }}
+          value={query}
+          placeholder="可多选，或输入名称、合约"
+          onClick={() => setOpen(true)}
           onChange={event => {
             onQueryChange(event.target.value);
             setHighlight(-1);
@@ -89,15 +81,14 @@ export function MarketQuoteFilter({ quotes, query, selected, onQueryChange, onSe
                 : Math.max(0, Math.min(options.length - 1, index + step)));
             } else if (event.key === "Enter" && open) {
               event.preventDefault();
-              if (active) choose(active);
-              else if (options.length === 1) choose(options[0]);
-              else close();
+              if (active) onToggle(active.symbol);
+              else if (options.length === 1) onToggle(options[0].symbol);
             }
           }}
         />
-        {(selected || query) && (
+        {(selected.size > 0 || query) && (
           <button type="button" aria-label="清除品种筛选" onClick={() => {
-            onQueryChange("");
+            onClear();
             setHighlight(-1);
             setOpen(true);
             input.current?.focus();
@@ -116,18 +107,19 @@ export function MarketQuoteFilter({ quotes, query, selected, onQueryChange, onSe
       </div>
       {open && (
         <div className="quote-filter-popup">
-          <ul id={listId} role="listbox" aria-label="品种与合约" className="quote-filter-list">
+          <ul id={listId} role="listbox" aria-label="品种与合约" aria-multiselectable="true" className="quote-filter-list">
             {options.map((quote, index) => (
               <li
                 key={quote.symbol}
                 id={`${id}-option-${index}`}
                 ref={index === highlight ? activeOption : undefined}
                 role="option"
-                aria-selected={quote.symbol === selected?.symbol}
+                aria-selected={selected.has(quote.symbol)}
                 className={index === highlight ? "highlighted" : undefined}
                 onMouseDown={event => event.preventDefault()}
-                onClick={() => choose(quote)}
+                onClick={() => onToggle(quote.symbol)}
               >
+                <span className="quote-filter-check" aria-hidden="true">{selected.has(quote.symbol) ? "✓" : ""}</span>
                 <strong>{quote.name}</strong>
                 <span>{quote.contract || quote.specification || quote.symbol}</span>
               </li>
