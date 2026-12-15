@@ -9,6 +9,49 @@
 @media(max-width:650px){.market-controls select[multiple]{height:100px;min-height:100px}}
 
 .market-controls{grid-template-columns:1fr 2fr}
+@media(max-width:650px){.market-controls{grid-template-columns:1fr}}
+
+.quote-filter{position:relative;min-width:0;display:flex;flex-direction:column;gap:6px}
+.quote-filter-field{
+  display:flex;
+  align-items:center;
+  border:1px solid var(--line);
+  border-radius:7px;
+  background:var(--white);
+}
+.quote-filter-field:focus-within{border-color:#6b9bb3;outline:2px solid #6b9bb360}
+.market-controls .quote-filter-field input{border:0;outline:0;flex:1;min-width:0;background:transparent}
+.quote-filter-field button{
+  display:grid;
+  place-items:center;
+  flex:none;
+  width:34px;
+  min-height:34px;
+  border:0;
+  border-radius:6px;
+  background:transparent;
+  color:#496274;
+}
+.quote-filter-field button:hover{background:#edf3f6}
+.quote-filter-chevron{width:7px;height:7px;border:solid currentColor;border-width:0 1.5px 1.5px 0;transform:translateY(-2px) rotate(45deg)}
+.quote-filter-field button[aria-expanded="true"] .quote-filter-chevron{transform:translateY(2px) rotate(225deg)}
+.quote-filter-popup{
+  position:absolute;
+  top:calc(100% + 5px);
+  inset-inline:0;
+  z-index:20;
+  overflow:hidden;
+  border:1px solid var(--line);
+  border-radius:8px;
+  background:var(--white);
+  box-shadow:0 8px 24px #102b3e26;
+}
+.quote-filter-list{list-style:none;margin:0;padding:0;max-height:min(260px,45vh);overflow:auto;overscroll-behavior:contain}
+.quote-filter-list li{display:flex;justify-content:space-between;align-items:baseline;gap:12px;padding:10px 12px;font-size:12px;cursor:pointer}
+.quote-filter-list li:hover,.quote-filter-list .highlighted,.quote-filter-list [aria-selected="true"]{background:#eaf2f6}
+.quote-filter-list li span,.quote-filter-empty{color:#496274}
+.quote-filter-list li span{text-align:right;overflow-wrap:anywhere}
+.quote-filter-empty{padding:12px;font-size:12px}
 
 /* Clickable official-market cards with a separate detail action. */
 .market-card{cursor:pointer;transition:transform .16s ease,border-color .16s ease,box-shadow .16s ease}
