@@ -12,6 +12,7 @@
 @media(max-width:650px){.market-controls{grid-template-columns:1fr}}
 
 .quote-filter{position:relative;min-width:0;display:flex;flex-direction:column;gap:6px}
+.quote-filter-label{display:flex;flex-wrap:wrap;justify-content:space-between;gap:4px;color:#496274;font-size:11px}
 .quote-filter-field{
   display:flex;
   align-items:center;
@@ -20,8 +21,10 @@
   background:var(--white);
 }
 .quote-filter-field:focus-within{border-color:#6b9bb3;outline:2px solid #6b9bb360}
-.market-controls .quote-filter-field input{border:0;outline:0;flex:1;min-width:0;background:transparent}
-.quote-filter-field button{
+.quote-filter-values{display:flex;flex:1;align-items:center;flex-wrap:wrap;gap:4px;min-width:0;padding:3px}
+.market-controls .quote-filter-field input{border:0;outline:0;flex:1 1 112px;min-width:0;width:100%;min-height:28px;padding:4px 7px;background:transparent}
+.quote-filter-actions{display:flex;flex:none;align-self:flex-start}
+.quote-filter-actions button{
   display:grid;
   place-items:center;
   flex:none;
@@ -32,7 +35,24 @@
   background:transparent;
   color:#496274;
 }
-.quote-filter-field button:hover{background:#edf3f6}
+.quote-filter-actions button:hover{background:#edf3f6}
+.quote-filter-chip{
+  display:inline-flex;
+  align-items:center;
+  gap:7px;
+  max-width:100%;
+  min-height:28px;
+  padding:4px 7px;
+  border:0;
+  border-radius:6px;
+  background:#ae3044;
+  color:#fff;
+  font-size:12px;
+  overflow-wrap:anywhere;
+  text-align:left;
+}
+.quote-filter-chip:hover{background:#8c2436}
+.quote-filter-chip:focus-visible,.quote-filter-actions button:focus-visible{outline:2px solid #173f58;outline-offset:1px}
 .quote-filter-chevron{width:7px;height:7px;border:solid currentColor;border-width:0 1.5px 1.5px 0;transform:translateY(-2px) rotate(45deg)}
 .quote-filter-field button[aria-expanded="true"] .quote-filter-chevron{transform:translateY(2px) rotate(225deg)}
 .quote-filter-popup{

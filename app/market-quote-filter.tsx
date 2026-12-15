@@ -30,6 +30,7 @@ export function MarketQuoteFilter({ quotes, query, selected, onQueryChange, onTo
   const [open, setOpen] = useState(false);
   const [highlight, setHighlight] = useState(-1);
   const options = quotes.filter(quote => matchesQuote(quote, query));
+  const selectedQuotes = quotes.filter(quote => selected.has(quote.symbol));
   const active = open && highlight >= 0 ? options[highlight] : undefined;
 
   useEffect(() => {
@@ -45,10 +46,33 @@ export function MarketQuoteFilter({ quotes, query, selected, onQueryChange, onTo
     <div className="quote-filter" onBlur={event => {
       if (!event.currentTarget.contains(event.relatedTarget)) close();
     }}>
-      <label htmlFor={id}>
-        搜索品种或合约{selected.size > 0 && <span> · 已选 {selected.size} 项</span>}
-      </label>
+      <div className="quote-filter-label">
+        <label htmlFor={id}>搜索品种或合约</label>
+        <span role="status">{selectedQuotes.length > 0 ? `已选 ${selectedQuotes.length} 项` : ""}</span>
+      </div>
       <div className="quote-filter-field">
+        <div className="quote-filter-values">
+          {selectedQuotes.map(quote => {
+            const code = quote.contract || quote.symbol;
+            const label = quotes.some(other => other.name === quote.name && other.symbol !== quote.symbol)
+              ? `${quote.name} ${code}` : quote.name;
+            return (
+              <button
+                key={quote.symbol}
+                type="button"
+                className="quote-filter-chip"
+                aria-label={`移除${label}`}
+                title={code ? `${quote.name} · ${code}` : quote.name}
+                onClick={() => {
+                  input.current?.focus();
+                  onToggle(quote.symbol);
+                }}
+              >
+                <span>{label}</span>
+                <span aria-hidden="true">×</span>
+              </button>
+            );
+          })}
         <input
           ref={input}
           id={id}
@@ -59,7 +83,7 @@ export function MarketQuoteFilter({ quotes, query, selected, onQueryChange, onTo
           aria-activedescendant={active ? `${id}-option-${highlight}` : undefined}
           autoComplete="off"
           value={query}
-          placeholder="可多选，或输入名称、合约"
+          placeholder={selectedQuotes.length ? "继续搜索…" : "可多选，或输入名称、合约"}
           onClick={() => setOpen(true)}
           onChange={event => {
             onQueryChange(event.target.value);
@@ -86,7 +110,9 @@ export function MarketQuoteFilter({ quotes, query, selected, onQueryChange, onTo
             }
           }}
         />
-        {(selected.size > 0 || query) && (
+        </div>
+        <div className="quote-filter-actions">
+        {(selectedQuotes.length > 0 || query) && (
           <button type="button" aria-label="清除品种筛选" onClick={() => {
             onClear();
             setHighlight(-1);
@@ -104,6 +130,7 @@ export function MarketQuoteFilter({ quotes, query, selected, onQueryChange, onTo
           }}>
           <span className="quote-filter-chevron" aria-hidden="true" />
         </button>
+        </div>
       </div>
       {open && (
         <div className="quote-filter-popup">
