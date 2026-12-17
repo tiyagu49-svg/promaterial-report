@@ -1,4 +1,4 @@
-"""Live rare-earth news discovery with strict current-month filtering.
+"""Live Google News discovery for the default feed and user searches.
 
 Google News RSS is used only as a discovery index. Each card preserves the
 published timestamp, publisher name and clickable article link. No old catalog
@@ -12,7 +12,7 @@ from datetime import datetime, timedelta
 from difflib import SequenceMatcher
 from email.utils import parsedate_to_datetime
 from typing import Literal
-from urllib.parse import quote_plus
+from urllib.parse import urlsplit
 from zoneinfo import ZoneInfo
 
 import httpx
@@ -21,6 +21,8 @@ from pydantic import BaseModel, Field
 
 SHANGHAI = ZoneInfo("Asia/Shanghai")
 GOOGLE_NEWS_RSS = "https://news.google.com/rss/search"
+NEWS_QUERY_MAX_LENGTH = 120
+NEWS_SEARCH_DAYS = 90
 
 RARE_TERMS = (
     "稀土", "镨钕", "钕铁硼", "镝", "铽", "钇", "钐", "镓", "锗", "锑", "钨", "钼", "铟",
@@ -162,8 +164,12 @@ def _parse_rss(
     payload: bytes,
     now: datetime,
     window_days: int | None = None,
+    *,
+    search_query: str | None = None,
 ) -> list[IntelligenceCard]:
     root = ET.fromstring(payload)
+    if root.tag != "rss" or root.find("channel") is None:
+        raise ET.ParseError("Expected an RSS feed with a channel")
     items: list[IntelligenceCard] = []
     for node in root.findall(".//item"):
         raw_title = (node.findtext("title") or "").strip()
@@ -184,24 +190,81 @@ def _parse_rss(
         if window_days is not None and published < now - timedelta(days=window_days):
             continue
         title = _clean_title(raw_title, source)
-        if not _relevant(title) or any(blocked in source.casefold() for blocked in BLOCKED_SOURCES):
+        if not title or urlsplit(link).scheme not in {"http", "https"}:
             continue
+        if search_query is None:
+            if not _relevant(title) or any(blocked in source.casefold() for blocked in BLOCKED_SOURCES):
+                continue
         lower = f"{source} {title}".casefold()
         kind: Literal["消息面", "机构观点"] = (
             "机构观点" if any(term in lower for term in INSTITUTION_TERMS) else "消息面"
         )
-        affected = _affected(title)
+        affected = _affected(title) if search_query is None else [search_query]
+        takeaway = (
+            f"标题信号涉及{'、'.join(affected)}；点击标题阅读原文，当前未启用正文级AI摘要。"
+            if search_query is None else ""
+        )
         items.append(IntelligenceCard(
             kind=kind,
             category=_category(title),
             title=title,
-            takeaway=f"标题信号涉及{'、'.join(affected)}；点击标题阅读原文，当前未启用正文级AI摘要。",
+            takeaway=takeaway,
             affected=affected,
             source=source,
             source_url=link,
             published_at=published,
         ))
     return items
+
+
+def search_intelligence(
+    query: str,
+    *,
+    now: datetime | None = None,
+    timeout: float = 8.0,
+    client: httpx.Client | None = None,
+    max_items: int = 60,
+) -> IntelligenceFeed:
+    """Search public news directly, without the default feed's rare-metal filter."""
+    query = query.strip()
+    if not 1 <= len(query) <= NEWS_QUERY_MAX_LENGTH:
+        raise ValueError(f"请输入 1–{NEWS_QUERY_MAX_LENGTH} 个字符的关键词。")
+
+    fetched_at = (now or datetime.now(SHANGHAI)).astimezone(SHANGHAI)
+    chinese = bool(re.search(r"[\u3400-\u9fff]", query))
+    locale = {"hl": "zh-CN", "gl": "CN", "ceid": "CN:zh-Hans"} if chinese else {
+        "hl": "en-US", "gl": "US", "ceid": "US:en",
+    }
+    own_client = client is None
+    news_client = client or httpx.Client(timeout=timeout, headers={"User-Agent": "Mozilla/5.0 metals-dashboard/1.0"})
+    try:
+        response = news_client.get(GOOGLE_NEWS_RSS, params={"q": f"{query} when:{NEWS_SEARCH_DAYS}d", **locale})
+        response.raise_for_status()
+        found = _parse_rss(response.content, fetched_at, NEWS_SEARCH_DAYS, search_query=query)
+        failures = []
+    except (httpx.HTTPError, ET.ParseError, ValueError):
+        found = []
+        failures = ["Google News"]
+    finally:
+        if own_client:
+            news_client.close()
+
+    return IntelligenceFeed(
+        items=_unique_items(found, max_items),
+        unavailable_sources=failures,
+        fetched_at=fetched_at,
+        discovery_note=f"检索 Google News 收录的最近 {NEWS_SEARCH_DAYS} 天公开资讯，按发布时间倒序。链接跳转至收录媒体；不提供正文摘要。",
+    )
+
+
+def _unique_items(found: list[IntelligenceCard], max_items: int) -> list[IntelligenceCard]:
+    retained_titles: list[str] = []
+    items: list[IntelligenceCard] = []
+    for item in sorted(found, key=lambda entry: entry.published_at, reverse=True):
+        if re.search(r"\w", item.title) and not _near_duplicate(item.title, retained_titles):
+            items.append(item)
+            retained_titles.append(item.title)
+    return items[:max_items]
 
 
 def load_intelligence_feed(
@@ -263,16 +326,8 @@ def load_intelligence_feed(
         if own_client:
             news_client.close()
 
-    deduplicated: dict[str, IntelligenceCard] = {}
-    retained_titles: list[str] = []
-    for item in sorted(found, key=lambda entry: entry.published_at, reverse=True):
-        key = re.sub(r"\W+", "", item.title.casefold())
-        if key and key not in deduplicated and not _near_duplicate(item.title, retained_titles):
-            deduplicated[key] = item
-            retained_titles.append(item.title)
-    items = list(deduplicated.values())[:max_items]
     return IntelligenceFeed(
-        items=items,
+        items=_unique_items(found, max_items),
         unavailable_sources=failures,
         fetched_at=fetched_at,
         discovery_note=(
