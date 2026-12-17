@@ -8,6 +8,7 @@ from html import escape
 from urllib.parse import quote as url_quote
 from zoneinfo import ZoneInfo
 
+import altair as alt
 import pandas as pd
 from mas_platform.settings import load_settings
 
@@ -26,7 +27,14 @@ from mas_platform.llm import make_llm_client
 from mas_platform.reports.market_feed import MarketFeed, load_market_feed
 from mas_platform.reports.market_intelligence import MarketQuote
 from mas_platform.reports.market_data import SpotQuote
-from mas_platform.reports.news_feed import IntelligenceCard, IntelligenceFeed, load_intelligence_feed
+from mas_platform.reports.news_feed import (
+    NEWS_QUERY_MAX_LENGTH,
+    NEWS_SEARCH_DAYS,
+    IntelligenceCard,
+    IntelligenceFeed,
+    load_intelligence_feed,
+    search_intelligence,
+)
 from mas_platform.reports.uploaded import parse_date_values
 
 
@@ -137,7 +145,7 @@ def _theme() -> None:
         [data-testid="stHeader"] { background:transparent; }
         /* Streamlit keeps its toolbar fixed over the first content row. Keep
            subpage navigation buttons below that hit-test area. */
-        .st-key-return_to_dashboard, .st-key-industry_to_dashboard { margin-top:3.5rem !important; }
+        .st-key-return_to_dashboard, .st-key-industry_to_dashboard, .st-key-news_to_dashboard { margin-top:3.5rem !important; }
         .hero { margin:0 -1.7rem; padding:28px max(2rem,calc((100vw - 1440px)/2)) 23px; background:linear-gradient(118deg,#08283f,#1b5776); color:white; }
         .hero-main { display:flex; justify-content:space-between; gap:30px; align-items:flex-start; }
         .eyebrow { color:#86c9ee; font-size:.78rem; letter-spacing:.19em; font-weight:800; }
@@ -325,11 +333,17 @@ def _source_dialog(quote: MarketQuote) -> None:
         middle.metric("当日最高 / 最低", f"{quote.high:,.2f}" if quote.high is not None else "—", f"最低 {quote.low:,.2f}" if quote.low is not None else "—", delta_color="off")
         right.metric("成交量 / 持仓量", f"{quote.volume:,.0f} 手" if quote.volume is not None else "—", f"持仓 {quote.open_interest:,.0f}" if quote.open_interest is not None else "—", delta_color="off")
 
-        if quote.trend:
-            index = quote.trend_dates if len(quote.trend_dates) == len(quote.trend) else range(len(quote.trend))
-            chart = pd.DataFrame({quote.name: quote.trend}, index=index)
-            chart_color = {"up": "#c8372d", "down": "#087d63", "neutral": "#607d90"}[_movement_tone(quote.day_change)]
-            st.line_chart(chart, color=chart_color, height=260)
+        if quote.trend and len(quote.trend_dates) == len(quote.trend):
+            history = pd.DataFrame({
+                "日期": [day.isoformat() for day in quote.trend_dates],
+                "价格": quote.trend,
+            }).replace([float("inf"), -float("inf")], float("nan")).dropna().sort_values("日期")
+            if history.empty:
+                st.info("暂无可核验的历史日期和价格。")
+            else:
+                _render_price_history(history, quote.unit)
+        else:
+            st.info("暂无可核验的历史日期和价格。")
 
         st.markdown("#### 变化率")
         st.markdown(_change_cards(quote), unsafe_allow_html=True)
@@ -361,6 +375,26 @@ def _source_dialog(quote: MarketQuote) -> None:
             )
         st.caption("原始链接用于交叉核验。交易所数据可能在结算完成后更新，页面以来源时间戳为准。")
     dialog()
+
+
+def _render_price_history(history: pd.DataFrame, unit: str) -> None:
+    last = len(history) - 1
+    tick_count = min(len(history), 5)
+    ticks = [history["日期"].iloc[round(i * last / max(1, tick_count - 1))] for i in range(tick_count)]
+    date = alt.X("日期:O", axis=alt.Axis(values=ticks, labelAngle=0, labelOverlap="greedy"))
+    price = alt.Y("价格:Q", title=f"价格（{unit}）", scale=alt.Scale(zero=False), axis=alt.Axis(orient="right"))
+    tooltip = [alt.Tooltip("日期:O"), alt.Tooltip("价格:Q", title=f"价格（{unit}）", format=",.10~f")]
+    hover = alt.selection_point(fields=["日期"], nearest=True, on="pointermove, click", clear="pointerout", empty=False)
+    base = alt.Chart(history).encode(x=date, y=price)
+    curve = base.mark_line(color="#087d63", point=True).encode(tooltip=tooltip)
+    selector = base.mark_point(opacity=0).add_params(hover)
+    crosshair = alt.Chart(history).mark_rule(color="#627b8d", strokeDash=[4, 4]).encode(
+        x=date, tooltip=tooltip,
+    ).transform_filter(hover)
+    marker = base.mark_point(color="#087d63", filled=True, size=75).encode(
+        opacity=alt.condition(hover, alt.value(1), alt.value(0)),
+    )
+    st.altair_chart((curve + selector + crosshair + marker).properties(height=260), use_container_width=True)
 
 
 def _render_group(category: str, quotes: list[MarketQuote]) -> MarketQuote | None:
@@ -969,48 +1003,67 @@ def _intelligence_card(item: IntelligenceCard) -> str:
         "市场": "market-news", "全球布局": "global", "风险研判": "risk", "资源数据": "resource",
     }[item.category]
     state_class = "" if item.available else " offline"
-    state_text = "本月实时收录" if item.available else "暂时无法连接"
+    state_text = "公开收录" if item.available else "暂时无法连接"
     affected = " · ".join(item.affected)
+    category = f'<span class="intel-tag">{escape(item.category)}</span>' if item.takeaway else ""
+    details = (
+        f'<div class="intel-takeaway">{escape(item.takeaway)}</div>'
+        f'<div class="intel-affected">关联：{escape(affected)}</div>'
+        if item.takeaway else ""
+    )
     return (
         f'<article class="intel-card {category_class}">'
-        f'<div class="intel-meta"><span class="intel-tag">{escape(item.category)}</span>'
+        f'<div class="intel-meta">{category}'
         f'<span>{escape(item.published_label)}</span><span>·</span><span>{escape(item.source)}</span>'
         f'<span class="source-state{state_class}">{state_text}</span></div>'
         f'<a class="intel-title" href="{escape(item.source_url, quote=True)}" target="_blank" '
         f'rel="noopener noreferrer">{escape(item.title)}</a>'
-        f'<div class="intel-takeaway">{escape(item.takeaway)}</div>'
-        f'<div class="intel-affected">关联：{escape(affected)}</div></article>'
+        f'{details}</article>'
     )
 
 
-def _render_intelligence(feed: IntelligenceFeed) -> None:
-    online_count = sum(item.available for item in feed.items)
-    news_count = sum(item.available and item.kind == "消息面" for item in feed.items)
-    institution_count = sum(item.available and item.kind == "机构观点" for item in feed.items)
-    st.markdown(
-        f'<div class="intel-head"><div><h2>稀土消息与机构判断</h2>'
-        f'<p>仅显示本月内容，按发布时间由新到旧；点击加粗标题阅读原文。</p></div>'
-        f'<div class="intel-count">本月 {online_count} 条 · 消息 {news_count} / 机构 {institution_count}'
-        f' · 更新于 {feed.fetched_at.astimezone(SHANGHAI):%H:%M}</div></div>',
-        unsafe_allow_html=True,
-    )
-    st.caption("机构观点按来源名与标题关键词识别；当前为 Google News 检索结果，不代表已覆盖全部研究机构或研报。")
-    if not feed.items:
-        st.warning("实时检索当前没有返回符合条件的本月文章，系统没有用历史消息填充。")
-        return
-    news_column, view_column = st.columns(2, gap="medium")
-    groups = [(news_column, "消息面"), (view_column, "机构观点")]
-    for column, kind in groups:
-        with column:
-            st.markdown(f"### {kind}")
-            for item in feed.items:
-                if item.kind == kind:
-                    st.markdown(_intelligence_card(item), unsafe_allow_html=True)
+def _render_intelligence() -> None:
+    if st.button("← 返回行情首页", key="news_to_dashboard"):
+        _navigate_to("dashboard")
+    st.header("产业链资讯与机构观点")
+    st.caption("默认展示稀土与战略小金属动态，也可联网搜索其他品种、企业或政策。")
+    with st.form("intelligence_search", clear_on_submit=True):
+        keyword = st.text_input("资讯关键词", placeholder="例如：铜矿供应、碳酸锂、钢铁出口", max_chars=NEWS_QUERY_MAX_LENGTH)
+        submitted = st.form_submit_button("联网搜索", type="primary")
+    if submitted:
+        if keyword.strip():
+            with st.spinner("正在联网搜索资讯……"):
+                st.session_state["intelligence_search_result"] = (keyword.strip(), search_intelligence(keyword))
+        else:
+            st.info("请输入资讯关键词。")
+
+    active_search = st.session_state.get("intelligence_search_result")
+    if active_search and st.button("返回默认资讯"):
+        del st.session_state["intelligence_search_result"]
+        st.rerun()
+    if active_search:
+        query, feed = active_search
+        st.text(f"「{query}」的近 {NEWS_SEARCH_DAYS} 天结果 · 共 {len(feed.items)} 条")
+    else:
+        feed = _cached_intelligence()
+        st.caption(f"稀土与战略小金属资讯 · 共 {len(feed.items)} 条")
+
     if feed.unavailable_sources:
-        st.warning("以下来源当前无法连接：" + "、".join(feed.unavailable_sources) + "。系统没有使用替代内容填充。")
+        st.warning("Google News 暂时无法连接，请稍后重试。" if active_search else "部分资讯来源暂时不可用，未使用替代内容填充。")
+    if not feed.items and not feed.unavailable_sources:
+        st.info("未找到相关资讯，请尝试更短或更通用的关键词。" if active_search else "当前没有可展示的默认资讯。")
+    if feed.items:
+        for column, kind in zip(st.columns(2, gap="medium"), ("消息面", "机构观点")):
+            with column:
+                items = [item for item in feed.items if item.kind == kind and item.available]
+                st.markdown(f"### {kind} · {len(items)}")
+                for item in items:
+                    st.markdown(_intelligence_card(item), unsafe_allow_html=True)
+                if not items:
+                    st.info(f"暂无{kind}。")
+    st.caption("机构观点按来源名与标题关键词分类，不代表完整研报覆盖。")
     with st.expander("数据覆盖与连接说明"):
         st.write(feed.discovery_note)
-        st.write("未接入正文摘要：SMM、安泰科、Fastmarkets、Argus等来源存在授权或访问限制；当前不会抓取或转述其付费正文。")
 
 
 def main() -> None:
@@ -1021,13 +1074,16 @@ def main() -> None:
         initial_sidebar_state="collapsed",
     )
     _theme()
-    feed = _cached_feed()
     if "active_page" not in st.session_state:
         st.session_state["active_page"] = st.query_params.get("page", "dashboard")
         st.session_state["active_symbol"] = st.query_params.get("symbol", "")
     page = st.session_state["active_page"]
     if st.session_state.pop("scroll_to_top", False):
         components.html("<script>window.parent.scrollTo({top: 0, behavior: 'instant'});</script>", height=0)
+    if page == "news":
+        _render_intelligence()
+        return
+    feed = _cached_feed()
     if page == "agent":
         _render_agent_page(feed)
         return
@@ -1061,6 +1117,8 @@ def main() -> None:
         st.markdown(f"<div class='source-warning'>{escape(feed.message)}</div>", unsafe_allow_html=True)
     if st.button("✦ AI 决策助手", key="open_agent_page"):
         _navigate_to("agent")
+    if st.button("搜索产业链资讯 →", key="open_intelligence_page"):
+        _navigate_to("news")
     if not feed.quotes:
         st.error("当前没有可验证的行情数据。系统不会用演示数字填充空缺，请检查网络或授权接口。")
         return
