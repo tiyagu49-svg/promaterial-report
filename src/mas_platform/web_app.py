@@ -680,10 +680,14 @@ def _render_industry_summary(feed: MarketFeed, intelligence: IntelligenceFeed) -
 
     online_items = [item for item in intelligence.items if item.available]
     st.markdown(
-        "<div class='intel-head'><div><h2>产业链资讯摘要</h2>"
-        "<p>实时资讯与专家分析分开展示；按发布时间更新，点击标题阅读来源原文。</p></div></div>",
+        "<div class='intel-head'><div><h2>产业链资讯与机构观点</h2>"
+        "<p>默认展示稀土与战略小金属动态，也可联网搜索其他品种、企业或政策。</p></div></div>",
         unsafe_allow_html=True,
     )
+    keyword = _news_search_form("intelligence_summary_search")
+    if keyword:
+        st.session_state["intelligence_search_keyword"] = keyword
+        _navigate_to("news")
     section_specs = [
         ("实时热门资讯", "消息面", "industry_news_page", "市场动态、供应变化与政策消息"),
         ("行业分析（专家分析）", "机构观点", "industry_analysis_page", "来源或标题标记研究、报告、预测或分析观点"),
@@ -1022,20 +1026,25 @@ def _intelligence_card(item: IntelligenceCard) -> str:
     )
 
 
+def _news_search_form(key: str) -> str:
+    with st.form(key, clear_on_submit=True):
+        keyword = st.text_input("资讯关键词", placeholder="例如：铜矿供应、碳酸锂、钢铁出口", max_chars=NEWS_QUERY_MAX_LENGTH)
+        submitted = st.form_submit_button("联网搜索", type="primary")
+    if submitted and not keyword.strip():
+        st.info("请输入资讯关键词。")
+    return keyword.strip() if submitted else ""
+
+
 def _render_intelligence() -> None:
     if st.button("← 返回行情首页", key="news_to_dashboard"):
         _navigate_to("dashboard")
     st.header("产业链资讯与机构观点")
     st.caption("默认展示稀土与战略小金属动态，也可联网搜索其他品种、企业或政策。")
-    with st.form("intelligence_search", clear_on_submit=True):
-        keyword = st.text_input("资讯关键词", placeholder="例如：铜矿供应、碳酸锂、钢铁出口", max_chars=NEWS_QUERY_MAX_LENGTH)
-        submitted = st.form_submit_button("联网搜索", type="primary")
-    if submitted:
-        if keyword.strip():
-            with st.spinner("正在联网搜索资讯……"):
-                st.session_state["intelligence_search_result"] = (keyword.strip(), search_intelligence(keyword))
-        else:
-            st.info("请输入资讯关键词。")
+    pending_keyword = st.session_state.pop("intelligence_search_keyword", "")
+    keyword = _news_search_form("intelligence_search") or pending_keyword
+    if keyword:
+        with st.spinner("正在联网搜索资讯……"):
+            st.session_state["intelligence_search_result"] = (keyword, search_intelligence(keyword))
 
     active_search = st.session_state.get("intelligence_search_result")
     if active_search and st.button("返回默认资讯"):
