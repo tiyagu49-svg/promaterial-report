@@ -1,4 +1,4 @@
-import { FormEvent, useState } from "react";
+import { FormEvent, useState, type ReactNode } from "react";
 
 export type IntelItem = {
   kind: "消息面" | "机构观点";
@@ -38,7 +38,7 @@ export function intelCard(item: IntelItem) {
   );
 }
 
-export function IndustryNews({ feed, defaultError }: { feed: IntelFeed | null; defaultError: string }) {
+export function IndustryNews({ feed, defaultError, preview }: { feed: IntelFeed | null; defaultError: string; preview?: ReactNode }) {
   const [input, setInput] = useState("");
   const [query, setQuery] = useState("");
   const [result, setResult] = useState<IntelFeed | null>(null);
@@ -80,7 +80,7 @@ export function IndustryNews({ feed, defaultError }: { feed: IntelFeed | null; d
   return (
     <>
       <div className="intel-head"><div>
-        <h1>产业链资讯与机构观点</h1>
+        {preview ? <h2>产业链资讯与机构观点</h2> : <h1>产业链资讯与机构观点</h1>}
         <p>默认展示稀土与战略小金属动态，也可联网搜索其他品种、企业或政策。</p>
       </div></div>
       <form className="intel-search" onSubmit={search} role="search" aria-label="联网搜索资讯">
@@ -89,6 +89,7 @@ export function IndustryNews({ feed, defaultError }: { feed: IntelFeed | null; d
         <button className="secondary-button intel-search-submit" disabled={pending || !input.trim()}>联网搜索</button>
         {query && <button type="button" className="secondary-button" onClick={reset} disabled={pending}>返回默认资讯</button>}
       </form>
+      {preview && !query ? preview : <>
       <div role="status" aria-live="polite" className="intel-result-status">
         {pending ? `正在联网搜索「${query}」…` :
           activeFeed ? `${query ? `「${query}」的近 90 天结果` : "稀土与战略小金属资讯"} · 共 ${items.length} 条` :
@@ -113,6 +114,7 @@ export function IndustryNews({ feed, defaultError }: { feed: IntelFeed | null; d
           <details className="coverage"><summary>数据覆盖与来源</summary><p>{activeFeed.discovery_note}</p></details>
         </>
       )}
+      </>}
     </>
   );
 }
